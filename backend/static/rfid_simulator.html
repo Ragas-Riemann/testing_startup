@@ -1,0 +1,508 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>RFID Simulator - Phone Input</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            background: linear-gradient(135deg, #0A2647 0%, #144272 100%);
+            min-height: 100vh;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: flex-start;
+            padding: 20px;
+            color: white;
+        }
+
+        .header {
+            text-align: center;
+            margin-bottom: 30px;
+        }
+
+        .header h1 {
+            font-size: 1.5rem;
+            margin-bottom: 10px;
+        }
+
+        .header p {
+            font-size: 0.9rem;
+            opacity: 0.8;
+        }
+
+        .status-card {
+            background: rgba(255, 255, 255, 0.1);
+            backdrop-filter: blur(10px);
+            border-radius: 16px;
+            padding: 20px;
+            width: 100%;
+            max-width: 400px;
+            margin-bottom: 20px;
+            border: 1px solid rgba(255, 255, 255, 0.2);
+        }
+
+        .status-label {
+            font-size: 0.85rem;
+            opacity: 0.7;
+            margin-bottom: 5px;
+        }
+
+        .status-value {
+            font-size: 1.1rem;
+            font-weight: 600;
+        }
+
+        .status-connected { color: #4ade80; }
+        .status-disconnected { color: #f87171; }
+        .status-waiting { color: #fbbf24; }
+
+        .face-status {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            margin-top: 10px;
+        }
+
+        .face-indicator {
+            width: 12px;
+            height: 12px;
+            border-radius: 50%;
+            background: #6b7280;
+            transition: all 0.3s ease;
+        }
+
+        .face-indicator.detected {
+            background: #4ade80;
+            box-shadow: 0 0 10px #4ade80;
+        }
+
+        .input-section {
+            background: rgba(255, 255, 255, 0.95);
+            border-radius: 20px;
+            padding: 30px;
+            width: 100%;
+            max-width: 400px;
+            color: #1f2937;
+        }
+
+        .input-section h2 {
+            font-size: 1.2rem;
+            margin-bottom: 20px;
+            text-align: center;
+            color: #0A2647;
+        }
+
+        .uid-input {
+            width: 100%;
+            padding: 16px;
+            font-size: 1.3rem;
+            text-align: center;
+            border: 2px solid #e5e7eb;
+            border-radius: 12px;
+            margin-bottom: 20px;
+            text-transform: uppercase;
+            letter-spacing: 2px;
+            font-family: 'Courier New', monospace;
+            font-weight: 600;
+        }
+
+        .uid-input:focus {
+            outline: none;
+            border-color: #0A2647;
+        }
+
+        .numpad {
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            gap: 10px;
+            margin-bottom: 20px;
+        }
+
+        .numpad-btn {
+            padding: 20px;
+            font-size: 1.3rem;
+            border: none;
+            border-radius: 12px;
+            background: #f3f4f6;
+            cursor: pointer;
+            transition: all 0.2s;
+            font-weight: 600;
+        }
+
+        .numpad-btn:active {
+            background: #0A2647;
+            color: white;
+            transform: scale(0.95);
+        }
+
+        .numpad-btn.clear {
+            background: #fee2e2;
+            color: #dc2626;
+        }
+
+        .numpad-btn.submit {
+            background: #0A2647;
+            color: white;
+            grid-column: span 2;
+        }
+
+        .numpad-btn.submit:disabled {
+            background: #9ca3af;
+            cursor: not-allowed;
+        }
+
+        .action-buttons {
+            display: flex;
+            gap: 10px;
+            margin-bottom: 20px;
+        }
+
+        .action-btn {
+            flex: 1;
+            padding: 12px;
+            border: none;
+            border-radius: 8px;
+            font-size: 0.9rem;
+            cursor: pointer;
+            transition: all 0.2s;
+        }
+
+        .action-btn.test-uid {
+            background: #dbeafe;
+            color: #1e40af;
+        }
+
+        .action-btn.clear {
+            background: #fee2e2;
+            color: #dc2626;
+        }
+
+        .result-card {
+            margin-top: 20px;
+            padding: 20px;
+            border-radius: 12px;
+            text-align: center;
+            display: none;
+        }
+
+        .result-card.show {
+            display: block;
+            animation: slideUp 0.3s ease;
+        }
+
+        .result-granted {
+            background: #dcfce7;
+            color: #166534;
+            border: 2px solid #22c55e;
+        }
+
+        .result-denied {
+            background: #fee2e2;
+            color: #991b1b;
+            border: 2px solid #ef4444;
+        }
+
+        .result-icon {
+            font-size: 3rem;
+            margin-bottom: 10px;
+        }
+
+        .result-text {
+            font-size: 1.2rem;
+            font-weight: 700;
+            margin-bottom: 5px;
+        }
+
+        .result-detail {
+            font-size: 0.9rem;
+            opacity: 0.8;
+        }
+
+        @keyframes slideUp {
+            from {
+                opacity: 0;
+                transform: translateY(20px);
+            }
+            to {
+                opacity: 1;
+                transform: translateY(0);
+            }
+        }
+
+        .quick-uids {
+            margin-top: 20px;
+            padding-top: 20px;
+            border-top: 1px solid #e5e7eb;
+        }
+
+        .quick-uids h3 {
+            font-size: 0.9rem;
+            color: #6b7280;
+            margin-bottom: 10px;
+        }
+
+        .uid-chips {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 8px;
+        }
+
+        .uid-chip {
+            padding: 8px 12px;
+            background: #f3f4f6;
+            border-radius: 20px;
+            font-size: 0.8rem;
+            font-family: 'Courier New', monospace;
+            cursor: pointer;
+            transition: all 0.2s;
+            border: 1px solid transparent;
+        }
+
+        .uid-chip:hover {
+            background: #0A2647;
+            color: white;
+        }
+
+        .test-mode-badge {
+            position: fixed;
+            top: 10px;
+            right: 10px;
+            background: #fbbf24;
+            color: #1f2937;
+            padding: 6px 12px;
+            border-radius: 20px;
+            font-size: 0.75rem;
+            font-weight: 700;
+        }
+    </style>
+</head>
+<body>
+    <div class="test-mode-badge">TEST MODE</div>
+
+    <div class="header">
+        <h1>RFID Simulator</h1>
+        <p>Phone-based Card Entry System</p>
+    </div>
+
+    <div class="status-card">
+        <div class="status-label">Server Connection</div>
+        <div class="status-value" id="connectionStatus">
+            <span class="status-waiting">Connecting...</span>
+        </div>
+        
+        <div class="face-status">
+            <div class="face-indicator" id="faceIndicator"></div>
+            <span id="faceStatusText">No face detected</span>
+        </div>
+    </div>
+
+    <div class="input-section">
+        <h2>Enter Card UID</h2>
+        
+        <input 
+            type="text" 
+            class="uid-input" 
+            id="uidInput" 
+            placeholder="00000000"
+            maxlength="8"
+            readonly
+        >
+
+        <div class="numpad">
+            <button class="numpad-btn" onclick="appendDigit('1')">1</button>
+            <button class="numpad-btn" onclick="appendDigit('2')">2</button>
+            <button class="numpad-btn" onclick="appendDigit('3')">3</button>
+            <button class="numpad-btn" onclick="appendDigit('4')">4</button>
+            <button class="numpad-btn" onclick="appendDigit('5')">5</button>
+            <button class="numpad-btn" onclick="appendDigit('6')">6</button>
+            <button class="numpad-btn" onclick="appendDigit('7')">7</button>
+            <button class="numpad-btn" onclick="appendDigit('8')">8</button>
+            <button class="numpad-btn" onclick="appendDigit('9')">9</button>
+            <button class="numpad-btn clear" onclick="clearInput()">C</button>
+            <button class="numpad-btn" onclick="appendDigit('0')">0</button>
+            <button class="numpad-btn" onclick="backspace()">⌫</button>
+        </div>
+
+        <div class="action-buttons">
+            <button class="action-btn test-uid" onclick="submitUID()">Test Card</button>
+            <button class="action-btn clear" onclick="clearInput()">Clear</button>
+        </div>
+
+        <div class="result-card" id="resultCard">
+            <div class="result-icon" id="resultIcon">🔒</div>
+            <div class="result-text" id="resultText">Access Denied</div>
+            <div class="result-detail" id="resultDetail">Unknown card</div>
+        </div>
+
+        <div class="quick-uids">
+            <h3>Quick Test Cards (from database)</h3>
+            <div class="uid-chips">
+                <span class="uid-chip" onclick="setUID('9F122DFC')">9F122DFC (Patricia)</span>
+                <span class="uid-chip" onclick="setUID('BFC40EFC')">BFC40EFC (Nino)</span>
+                <span class="uid-chip" onclick="setUID('7FD61EFC')">7FD61EFC (Ezekiel)</span>
+                <span class="uid-chip" onclick="setUID('BFB630FC')">BFB630FC (Armandy)</span>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const API_BASE = window.location.origin;
+        let ws = null;
+        let currentFace = null;
+        let isConnected = false;
+
+        // Initialize WebSocket connection
+        function connectWebSocket() {
+            ws = new WebSocket(`ws://${window.location.host}/ws`);
+            
+            ws.onopen = () => {
+                isConnected = true;
+                updateConnectionStatus(true);
+            };
+            
+            ws.onclose = () => {
+                isConnected = false;
+                updateConnectionStatus(false);
+                // Reconnect after 3 seconds
+                setTimeout(connectWebSocket, 3000);
+            };
+            
+            ws.onmessage = (event) => {
+                handleWebSocketMessage(event.data);
+            };
+        }
+
+        function updateConnectionStatus(connected) {
+            const statusEl = document.getElementById('connectionStatus');
+            if (connected) {
+                statusEl.innerHTML = '<span class="status-connected">Connected</span>';
+            } else {
+                statusEl.innerHTML = '<span class="status-disconnected">Disconnected</span>';
+            }
+        }
+
+        function handleWebSocketMessage(data) {
+            // Handle ping/pong
+            if (data === 'pong') return;
+            
+            // Try to parse JSON
+            try {
+                const msg = JSON.parse(data);
+                
+                // Check for face recognition data
+                if (msg.latest_scan && msg.latest_scan.user) {
+                    currentFace = msg.latest_scan.user;
+                    updateFaceStatus(true, currentFace.full_name);
+                }
+                
+                // Check if face cleared
+                if (msg.stats && !msg.latest_scan) {
+                    // Face recognition expired
+                    currentFace = null;
+                    updateFaceStatus(false, 'No face detected');
+                }
+            } catch (e) {
+                // Not JSON, ignore
+            }
+        }
+
+        function updateFaceStatus(detected, text) {
+            const indicator = document.getElementById('faceIndicator');
+            const statusText = document.getElementById('faceStatusText');
+            
+            if (detected) {
+                indicator.classList.add('detected');
+                statusText.textContent = `Face: ${text}`;
+            } else {
+                indicator.classList.remove('detected');
+                statusText.textContent = text;
+            }
+        }
+
+        // Numpad functions
+        function appendDigit(digit) {
+            const input = document.getElementById('uidInput');
+            if (input.value.length < 8) {
+                input.value += digit;
+            }
+        }
+
+        function backspace() {
+            const input = document.getElementById('uidInput');
+            input.value = input.value.slice(0, -1);
+        }
+
+        function clearInput() {
+            document.getElementById('uidInput').value = '';
+            hideResult();
+        }
+
+        function setUID(uid) {
+            document.getElementById('uidInput').value = uid;
+        }
+
+        // Submit UID to backend
+        async function submitUID() {
+            const uid = document.getElementById('uidInput').value.trim().toUpperCase();
+            
+            if (uid.length !== 8) {
+                showResult(false, 'Invalid UID', 'Please enter 8 characters');
+                return;
+            }
+
+            try {
+                const response = await fetch(`${API_BASE}/simulate_rfid_scan`, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json'
+                    },
+                    body: JSON.stringify({
+                        rfid_uid: uid,
+                        device_info: 'Phone Simulator'
+                    })
+                });
+
+                const result = await response.json();
+                
+                if (result.success) {
+                    showResult(true, 'ACCESS GRANTED', result.message || 'Gate Opening...');
+                } else {
+                    showResult(false, 'ACCESS DENIED', result.reason || 'Unknown card or face mismatch');
+                }
+            } catch (error) {
+                showResult(false, 'Error', 'Failed to connect to server');
+            }
+        }
+
+        function showResult(granted, title, detail) {
+            const card = document.getElementById('resultCard');
+            const icon = document.getElementById('resultIcon');
+            const text = document.getElementById('resultText');
+            const detailEl = document.getElementById('resultDetail');
+            
+            card.className = 'result-card show ' + (granted ? 'result-granted' : 'result-denied');
+            icon.textContent = granted ? '✅' : '❌';
+            text.textContent = title;
+            detailEl.textContent = detail;
+            
+            // Auto-hide after 5 seconds
+            setTimeout(hideResult, 5000);
+        }
+
+        function hideResult() {
+            document.getElementById('resultCard').classList.remove('show');
+        }
+
+        // Initialize
+        connectWebSocket();
+    </script>
+</body>
+</html>

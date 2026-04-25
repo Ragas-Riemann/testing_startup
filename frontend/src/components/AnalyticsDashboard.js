@@ -115,9 +115,23 @@ function AnalyticsDashboard({ stats, recognition, dateTime, onStatsUpdate, visit
   const [imageFile, setImageFile] = useState(null);
   const [rfidRegisterListening, setRfidRegisterListening] = useState(false);
   const [registerError, setRegisterError] = useState('');
-  const [departments, setDepartments] = useState([]);
+  const [departments, setDepartments] = useState([
+    {id: 1, name: 'CSP'},
+    {id: 2, name: 'AP'},
+    {id: 3, name: 'BAP'},
+    {id: 4, name: 'NP'},
+    {id: 5, name: 'TEP'},
+    {id: 6, name: 'ETP'},
+    {id: 7, name: 'CJEEP'},
+    {id: 8, name: 'THMP'}
+  ]);
   const registerRfidWsRef = useRef(null);
 
+  // Phone-based registration session
+  const [regSessionId, setRegSessionId] = useState(null);
+  const [regPhoneUrl, setRegPhoneUrl] = useState(null);
+  const [regSessionStatus, setRegSessionStatus] = useState('idle'); // idle, pending, scanned, error
+  const [regPollingInterval, setRegPollingInterval] = useState(null);
 
   const openRegisterModal = async () => {
     const generatedId = Math.floor(10000000000 + Math.random() * 90000000000).toString();
@@ -132,22 +146,32 @@ function AnalyticsDashboard({ stats, recognition, dateTime, onStatsUpdate, visit
       
       const data = await response.json();
       
-      if (data.success && data.departments) {
+      if (data.success && data.departments && data.departments.length > 0) {
         setDepartments(data.departments);
       } else {
-        // Fallback: set some default departments
+        // Fallback: set default departments
         setDepartments([
-          {id: 1, name: 'Computer Science Program'},
-          {id: 2, name: 'Accountancy Program'},
-          {id: 3, name: 'Information Technology'}
+          {id: 1, name: 'CSP'},
+          {id: 2, name: 'AP'},
+          {id: 3, name: 'BAP'},
+          {id: 4, name: 'NP'},
+          {id: 5, name: 'TEP'},
+          {id: 6, name: 'ETP'},
+          {id: 7, name: 'CJEEP'},
+          {id: 8, name: 'THMP'}
         ]);
       }
     } catch (error) {
-      // Fallback: set some default departments
+      // Fallback: set default departments
       setDepartments([
-        {id: 1, name: 'Computer Science Program'},
-        {id: 2, name: 'Accountancy Program'},
-        {id: 3, name: 'Information Technology'}
+        {id: 1, name: 'CSP'},
+        {id: 2, name: 'AP'},
+        {id: 3, name: 'BAP'},
+        {id: 4, name: 'NP'},
+        {id: 5, name: 'TEP'},
+        {id: 6, name: 'ETP'},
+        {id: 7, name: 'CJEEP'},
+        {id: 8, name: 'THMP'}
       ]);
     }
     
@@ -164,74 +188,199 @@ function AnalyticsDashboard({ stats, recognition, dateTime, onStatsUpdate, visit
       registerRfidWsRef.current.close();
       registerRfidWsRef.current = null;
     }
+    // Clear registration session
+    if (regPollingInterval) {
+      clearInterval(regPollingInterval);
+      setRegPollingInterval(null);
+    }
+    setRegSessionId(null);
+    setRegPhoneUrl(null);
+    setRegSessionStatus('idle');
   };
 
+  // Phone-based listener registration (replaces RFID WebSocket)
   const handleStartRFIDRegistration = async () => {
     setRegisterError('');
     setRfidRegisterListening(true);
     
     try {
-      const response = await fetch('http://localhost:8000/rfid/start', {
+      // Start phone waiter (no session expiration!)
+      const response = await fetch('http://localhost:8000/phone-waiter/start', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' }
       });
-    } catch (err) {
-      // RFID scanner might already be running
-    }
-    
-    if (registerRfidWsRef.current) registerRfidWsRef.current.close();
-    const ws = new window.WebSocket('ws://localhost:8000/ws');
-    registerRfidWsRef.current = ws;
-    
-    ws.onopen = () => {
-      setRegisterError('✅ Ready to scan - Please tap your RFID card now...');
-    };
-    
-    ws.onmessage = async (event) => {
-      const message = event.data;
       
-      if (message === 'ping' || message === 'pong' || !message.startsWith('RFID_DETECTED:')) {
+      const data = await response.json();
+      
+      if (!data.success) {
+        setRegisterError(data.message || 'Failed to start phone waiter');
+        setRfidRegisterListening(false);
         return;
       }
       
-      if (message.startsWith('RFID_DETECTED:')) {
-        const uid = message.split(':')[1];
-        
+      const waiterId = data.waiter_id;
+      const phoneUrl = data.phone_url; // Fixed URL, always ready!
+      
+      // Show phone URL to user (no expiration!)
+      setRegisterError(
+        <div>
+          <div>📱 Phone URL (always ready): <a href={phoneUrl} target="_blank" rel="noreferrer">{phoneUrl}</a></div>
+          <div style={{fontSize: '12px', marginTop: '5px', color: '#28a745'}}>
+            ✅ Waiting for phone input... (no timeout)
+          </div>
+        </div>
+      );
+      
+      // Start polling for phone submission (no auto-stop!)
+      const pollInterval = setInterval(async () => {
         try {
-          const response = await fetch(`http://localhost:8000/users/by-rfid/${uid}`);
-          const data = await response.json();
+          const statusRes = await fetch(`http://localhost:8000/phone-waiter/${waiterId}`);
+          const statusData = await statusRes.json();
           
-          if (data.success && data.user) {
-            setRegisterError('This RFID card is already assigned. Please use a different card.');
+          if (!statusData.exists) {
+            clearInterval(pollInterval);
             setRfidRegisterListening(false);
-            ws.close();
-            registerRfidWsRef.current = null;
+            setRegisterError('Waiter stopped. Please try again.');
             return;
           }
-        } catch (err) {
-          // Error checking RFID
+          
+          if (statusData.status === 'received' && statusData.received_id) {
+            clearInterval(pollInterval);
+            
+            // Check if ID is already assigned
+            try {
+              const checkRes = await fetch(`http://localhost:8000/users/by-rfid/${statusData.received_id}`);
+              const checkData = await checkRes.json();
+              
+              if (checkData.success && checkData.user) {
+                setRegisterError('This ID is already assigned to another user.');
+                setRfidRegisterListening(false);
+                return;
+              }
+            } catch (err) {
+              // Continue if check fails
+            }
+            
+            // Success - set the RFID UID
+            setRegisterForm((f) => ({ ...f, rfid_uid: statusData.received_id }));
+            setRfidRegisterListening(false);
+            setRegisterError('');
+          }
+        } catch (error) {
+          console.error('Polling error:', error);
+        }
+      }, 2000); // Poll every 2 seconds
+      
+      // Store interval so we can clear it on modal close
+      window.currentPhonePollInterval = pollInterval;
+      
+    } catch (error) {
+      console.error('Phone waiter error:', error);
+      setRegisterError('Failed to start phone waiter. Please try again.');
+      setRfidRegisterListening(false);
+    }
+  };
+
+  // NEW: Phone-based ID scanning registration (original flow - dashboard initiates)
+  const handleStartPhoneRegistration = async () => {
+    setRegisterError('');
+    
+    // Validate form first
+    if (!registerForm.full_name || !registerForm.id_no || !registerForm.department) {
+      setRegisterError('Please fill in Name, ID Number, and Department first.');
+      return;
+    }
+    
+    setRegSessionStatus('pending');
+    
+    try {
+      // Create registration session
+      const response = await fetch('http://localhost:8000/register/create-session', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          full_name: registerForm.full_name,
+          id_no: registerForm.id_no,
+          department: registerForm.department,
+          role: registerForm.role
+        })
+      });
+      
+      const data = await response.json();
+      
+      if (!data.success) {
+        setRegisterError(data.message || 'Failed to create registration session');
+        setRegSessionStatus('error');
+        return;
+      }
+      
+      setRegSessionId(data.session_id);
+      setRegPhoneUrl(data.phone_scan_url);
+      
+      // Start polling for scan status
+      startRegistrationPolling(data.session_id);
+      
+    } catch (error) {
+      console.error('Phone registration error:', error);
+      setRegisterError('Failed to start phone registration. Please try again.');
+      setRegSessionStatus('error');
+    }
+  };
+  
+  const startRegistrationPolling = (sessionId) => {
+    // Poll every 2 seconds
+    const interval = setInterval(async () => {
+      try {
+        const response = await fetch(`http://localhost:8000/register/session/${sessionId}`);
+        const data = await response.json();
+        
+        if (!data.exists) {
+          clearInterval(interval);
+          setRegPollingInterval(null);
+          setRegisterError('Session expired or not found');
+          setRegSessionStatus('error');
+          return;
         }
         
-        setRegisterForm((f) => ({ ...f, rfid_uid: uid }));
-        setRfidRegisterListening(false);
-        setRegisterError('');
-        ws.close();
-        registerRfidWsRef.current = null;
+        if (data.status === 'scanned') {
+          // ID was scanned successfully
+          clearInterval(interval);
+          setRegPollingInterval(null);
+          setRegSessionStatus('scanned');
+          setRegisterError('');
+          // Store a placeholder - actual ID is stored server-side
+          setRegisterForm(f => ({ ...f, rfid_uid: `SCANNED_${sessionId.substring(0, 8)}` }));
+        } else if (data.status === 'expired') {
+          clearInterval(interval);
+          setRegPollingInterval(null);
+          setRegisterError('Registration session expired. Please try again.');
+          setRegSessionStatus('error');
+        }
+        
+      } catch (error) {
+        console.error('Polling error:', error);
       }
-    };
+    }, 2000);
     
-    ws.onerror = (err) => {
-      setRegisterError('Cannot connect to backend for RFID. Please ensure the backend is running.');
-      setRfidRegisterListening(false);
-      ws.close();
-      registerRfidWsRef.current = null;
-    };
+    setRegPollingInterval(interval);
     
-    ws.onclose = () => {
-      if (rfidRegisterListening) {
-        setRfidRegisterListening(false);
-      }
-    };
+    // Auto-stop polling after 70 seconds (slightly longer than 60s timeout)
+    setTimeout(() => {
+      clearInterval(interval);
+      setRegPollingInterval(null);
+    }, 70000);
+  };
+  
+  const cancelPhoneRegistration = () => {
+    if (regPollingInterval) {
+      clearInterval(regPollingInterval);
+      setRegPollingInterval(null);
+    }
+    setRegSessionId(null);
+    setRegPhoneUrl(null);
+    setRegSessionStatus('idle');
+    setRegisterForm(f => ({ ...f, rfid_uid: '' }));
+    setRegisterError('');
   };
 
   const handleRegisterInput = (e) => {
@@ -259,9 +408,20 @@ function AnalyticsDashboard({ stats, recognition, dateTime, onStatsUpdate, visit
   const submitRegisterForm = async (e) => {
     e.preventDefault();
     setRegisterError('');
-    // Simple validation
-    if (!registerForm.full_name || !registerForm.id_no || !registerForm.department || !registerForm.role || !registerForm.rfid_uid) {
-      setRegisterError('All fields and RFID must be entered.');
+    
+    // Debug: Log current form state
+    console.log('Form state:', registerForm);
+    
+    // Detailed validation with specific error messages
+    const missingFields = [];
+    if (!registerForm.full_name || registerForm.full_name.trim() === '') missingFields.push('Name');
+    if (!registerForm.id_no || registerForm.id_no.trim() === '') missingFields.push('ID Number');
+    if (!registerForm.department || registerForm.department.trim() === '') missingFields.push('Department');
+    if (!registerForm.role || registerForm.role.trim() === '') missingFields.push('Role');
+    if (!registerForm.rfid_uid || registerForm.rfid_uid.trim() === '') missingFields.push('RFID Card (click Assign RFID Card)');
+    
+    if (missingFields.length > 0) {
+      setRegisterError(`Missing: ${missingFields.join(', ')}`);
       return;
     }
     if (!registerForm.image) {
@@ -341,6 +501,22 @@ function AnalyticsDashboard({ stats, recognition, dateTime, onStatsUpdate, visit
       clearInterval(statsInterval);
       clearInterval(dayChangeInterval);
     };
+  }, []);
+
+  // Safety net: Set default departments on mount if empty
+  useEffect(() => {
+    if (departments.length === 0) {
+      setDepartments([
+        {id: 1, name: 'CSP'},
+        {id: 2, name: 'AP'},
+        {id: 3, name: 'BAP'},
+        {id: 4, name: 'NP'},
+        {id: 5, name: 'TEP'},
+        {id: 6, name: 'ETP'},
+        {id: 7, name: 'CJEEP'},
+        {id: 8, name: 'THMP'}
+      ]);
+    }
   }, []);
 
   // Update local stats when props change.
@@ -796,20 +972,17 @@ function AnalyticsDashboard({ stats, recognition, dateTime, onStatsUpdate, visit
       // CRITICAL FIX: Clear ALL previous states before starting
       setError(null);
       setTestResult(null);
-      setRfidDetected(null);
-      setRfidUser(null);
-      setSelectedUserId('');
-      setFaceScanned(false);
-      setScannedUserName('');
-      setIsLoading(true);
       
-      // Get available devices first
+      // Check camera API availability
+      if (!navigator.mediaDevices) {
+        throw new Error('Camera access blocked. Use localhost or HTTPS for camera features.');
+      }
+      
+      // Get available camera devices
       const devices = await navigator.mediaDevices.enumerateDevices();
       const videoDevices = devices.filter(device => device.kind === 'videoinput');
-      
       console.log('Available cameras:', videoDevices.map(d => ({ label: d.label, deviceId: d.deviceId })));
       
-      // Use the external camera (first device) for frontend
       let stream;
       if (videoDevices.length > 0) {
         console.log('Using external camera (first device) for frontend');

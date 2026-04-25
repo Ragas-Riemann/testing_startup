@@ -1,5 +1,27 @@
-# FILE: backend/main.py
+# FASTAPI CORE
+from fastapi import (
+    FastAPI,
+    File,
+    UploadFile,
+    Form,
+    Body,
+    HTTPException,
+    status,
+    Depends,
+    WebSocket,
+    WebSocketDisconnect
+)
 
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
+
+from fastapi.security import OAuth2PasswordRequestForm
+
+# TEMPLATING (if you're using index.html)
+from fastapi.templating import Jinja2Templates
+from starlette.requests import Request
+
+# STANDARD LIBRARY
 import asyncio
 import cv2
 import time
@@ -7,36 +29,39 @@ import threading
 import logging
 import schedule
 import shutil
-from fastapi import FastAPI, WebSocket, Request, Depends
-from fastapi.responses import HTMLResponse, StreamingResponse
-from fastapi.templating import Jinja2Templates
-from fastapi.staticfiles import StaticFiles
-from fastapi.middleware.cors import CORSMiddleware
-from PIL import Image
-from sqlalchemy.orm import Session
-from datetime import date, datetime, timedelta
+import uuid
 import io
 import csv
 import os
-# Configure logging
-logging.basicConfig(level=logging.INFO)
-logger = logging.getLogger(__name__)
+from typing import Dict, List
+from datetime import date, datetime, timedelta
 
-from fastapi import File, UploadFile, Form, Body
+# DATA / IMAGE PROCESSING
 import numpy as np
+from PIL import Image
 
-from fastapi import HTTPException, status
-from fastapi.security import OAuth2PasswordRequestForm
+# DATABASE
+from sqlalchemy.orm import Session
+
+# YOUR PROJECT MODULES
+import models
 import schemas
 import auth
-
-import models
 from database import SessionLocal, engine
+
 from Project import FaceRecognitionSystem
 from image_utils import ImageJSONConverter
 from rfid_scanner import RFIDScanner
 
-# --- Retention Configuration ---
+# =========================
+# LOGGING
+# =========================
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
+
+# =========================
+# RETENTION CONFIG
+# =========================
 RETENTION_CONFIG_FILE = "retention_config.txt"
 
 # --- Failed Recognition Cooldown ---
@@ -472,13 +497,8 @@ face_system.build_database('database')
 print("System Initialized.")
 
 # --- Routes ---
-@app.get("/", response_class=HTMLResponse)
-async def read_root(request: Request):
-    return templates.TemplateResponse("index.html", {"request": request})
-
-@app.get("/health")
-async def health_check():
-    """Simple health check endpoint for Raspberry Pi connection testing"""
+@app.get("/")
+async def read_root():
     return {
         "status": "healthy",
         "message": "Face Recognition Server is running",
@@ -1078,13 +1098,14 @@ async def login_for_access_token(form_data: OAuth2PasswordRequestForm = Depends(
             headers={"WWW-Authenticate": "Bearer"}
         )
     
-    # SIMPLE PASSWORD CHECK
+    # PASSWORD CHECK - Support both hashed and TEMP passwords
     stored_password = admin.hashed_password
     
     if stored_password.startswith("TEMP_"):
         password_valid = (form_data.password == stored_password[5:])
     else:
-        password_valid = (form_data.password == stored_password)
+        # Use auth module to verify hashed password
+        password_valid = auth.verify_password(form_data.password, stored_password)
     
     if not password_valid:
         raise HTTPException(
@@ -2441,6 +2462,1114 @@ async def current_face_status():
     if face:
         return {"has_face": True, "face": face}
     return {"has_face": False, "face": None}
+
+@app.post("/verify_phone")
+async def verify_phone(request: Request, db: Session = Depends(get_db)):
+    """
+    PHONE VERIFICATION: Standalone ID verification without face recognition.
+    Used by the phone scanner in 'verify' mode to check if an ID exists
+    and log attendance (TIME_IN/TIME_OUT) for the user.
+    
+    Request body:
+        - rfid_uid: The ID number to verify
+        - device_info: Optional device information
+    
+    Returns:
+        - success: True if verified and attendance logged
+        - user: User details if found
+        - action: TIME_IN or TIME_OUT
+        - time: Timestamp of the log
+    """
+    try:
+        data = await request.json()
+        rfid_uid = data.get('rfid_uid')
+        device_info = data.get('device_info', 'Phone Verification')
+        
+        if not rfid_uid:
+            return {"success": False, "error": "No ID provided"}
+        
+        # Look up user by RFID/ID
+        user = db.query(models.User).filter(models.User.rfid_uid == rfid_uid).first()
+        
+        if not user:
+            return {"success": False, "error": "User not found", "scanned_id": rfid_uid}
+        
+        # Log attendance (TIME_IN/TIME_OUT)
+        status_message, log_time = record_successful_attendance(db, user.id)
+        
+        # Broadcast to WebSocket clients
+        await broadcast_attendance_update({
+            "type": "attendance_logged",
+            "user_id": user.id,
+            "user_name": user.full_name,
+            "action": status_message,
+            "time": log_time,
+            "source": device_info
+        })
+        
+        return {
+            "success": True,
+            "user": {
+                "id": user.id,
+                "full_name": user.full_name,
+                "id_no": user.id_no,
+                "department": user.department,
+                "role": user.role,
+                "rfid_uid": user.rfid_uid
+            },
+            "action": status_message,
+            "time": log_time,
+            "message": f"✓ {status_message}: {user.full_name}"
+        }
+        
+    except Exception as e:
+        print(f"❌ Error in verify_phone: {e}")
+        import traceback
+        traceback.print_exc()
+        return {"success": False, "error": str(e)}
+
+# ═══════════════════════════════════════════════════════════════════════════
+#  USER REGISTRATION SYSTEM - PHONE-BASED ID SCANNING
+#  Replaces RFID hardware with phone QR/NFC scanning for new user registration
+# ═══════════════════════════════════════════════════════════════════════════
+
+# Registration session storage: session_id -> registration_data
+registration_sessions: Dict[str, Dict] = {}
+registration_lock = asyncio.Lock()
+REGISTRATION_TIMEOUT_SECONDS = 60  # Sessions expire after 60 seconds
+
+def generate_registration_session_id() -> str:
+    """Generate unique session ID for user registration"""
+    return f"REG_{datetime.now().strftime('%Y%m%d%H%M%S')}_{uuid.uuid4().hex[:8]}"
+
+def cleanup_expired_registration_sessions():
+    """Remove expired registration sessions"""
+    current_time = datetime.now()
+    expired = []
+    for session_id, session in registration_sessions.items():
+        session_time = session.get('created_at')
+        if session_time and (current_time - session_time).seconds > REGISTRATION_TIMEOUT_SECONDS:
+            expired.append(session_id)
+    for session_id in expired:
+        del registration_sessions[session_id]
+        print(f"🧹 Cleaned up expired registration session: {session_id}")
+
+# Pydantic model for user registration request
+from pydantic import BaseModel
+
+class UserRegistrationRequest(BaseModel):
+    full_name: str
+    id_no: str
+    department: str
+    role: str
+
+@app.post("/register/create-session")
+async def create_registration_session(
+    user_data: UserRegistrationRequest,
+    db: Session = Depends(get_db)
+):
+    """
+    STEP 1: Dashboard initiates user registration
+    
+    Creates a registration session with form data.
+    Returns session_id and phone scanner URL.
+    """
+    print(f"\n📝 REGISTRATION STEP 1: Create session for new user")
+    print(f"   Name: {user_data.full_name}")
+    print(f"   ID: {user_data.id_no}")
+    
+    # Cleanup old sessions
+    cleanup_expired_registration_sessions()
+    
+    # Check if ID number already exists
+    existing_user = db.query(models.User).filter(models.User.id_no == user_data.id_no).first()
+    if existing_user:
+        return {
+            "success": False,
+            "error": "ID number already exists",
+            "message": f"User with ID {user_data.id_no} is already registered"
+        }
+    
+    # Create registration session
+    session_id = generate_registration_session_id()
+    
+    async with registration_lock:
+        registration_sessions[session_id] = {
+            "session_id": session_id,
+            "user_data": {
+                "full_name": user_data.full_name,
+                "id_no": user_data.id_no,
+                "department": user_data.department,
+                "role": user_data.role
+            },
+            "scanned_id": None,  # Will be filled by phone scan
+            "status": "pending_scan",  # pending_scan, scanned, completed, expired
+            "created_at": datetime.now(),
+            "scanned_at": None
+        }
+    
+    phone_url = f"http://192.168.1.7:8000/static/register_phone_scanner.html?session_id={session_id}"
+    
+    print(f"   ✓ Session created: {session_id}")
+    print(f"   Phone URL: {phone_url}")
+    
+    return {
+        "success": True,
+        "session_id": session_id,
+        "phone_scan_url": phone_url,
+        "timeout_seconds": REGISTRATION_TIMEOUT_SECONDS,
+        "message": "Registration session created. Please scan ID on phone within 60 seconds."
+    }
+
+@app.post("/register/scan-id")
+async def register_scan_id(
+    request: Request,
+    session_id: str = Body(..., embed=True),
+    scanned_data: str = Body(..., embed=True),  # QR code data or NFC UID
+    device_info: str = Body(default="Phone Scanner", embed=True),
+    db: Session = Depends(get_db)
+):
+    """
+    STEP 2: Phone scans ID (QR code or NFC)
+    
+    The phone automatically sends scanned ID without showing it to user.
+    This prevents manual ID injection.
+    """
+    print(f"\n📱 REGISTRATION STEP 2: Phone scanned ID")
+    print(f"   Session: {session_id}")
+    print(f"   Device: {device_info}")
+    
+    async with registration_lock:
+        session = registration_sessions.get(session_id)
+    
+    if not session:
+        print(f"⛔ ERROR: Session not found")
+        return {
+            "success": False,
+            "error": "Invalid session",
+            "message": "Session not found or expired. Please start registration again."
+        }
+    
+    # Check session status
+    if session["status"] != "pending_scan":
+        print(f"⛔ ERROR: Session already processed (status: {session['status']})")
+        return {
+            "success": False,
+            "error": "Session already processed",
+            "message": "This registration session has already been used."
+        }
+    
+    # Check timeout
+    elapsed = (datetime.now() - session["created_at"]).seconds
+    if elapsed > REGISTRATION_TIMEOUT_SECONDS:
+        async with registration_lock:
+            session["status"] = "expired"
+        print(f"⛔ ERROR: Session expired ({elapsed}s > {REGISTRATION_TIMEOUT_SECONDS}s)")
+        return {
+            "success": False,
+            "error": "Session expired",
+            "message": f"Registration session expired after {REGISTRATION_TIMEOUT_SECONDS} seconds."
+        }
+    
+    # Check if scanned ID is already registered to another user
+    existing_with_id = db.query(models.User).filter(models.User.rfid_uid == scanned_data).first()
+    if existing_with_id:
+        print(f"⛔ ERROR: Scanned ID already assigned to {existing_with_id.full_name}")
+        return {
+            "success": False,
+            "error": "ID already registered",
+            "message": f"This ID is already assigned to {existing_with_id.full_name}"
+        }
+    
+    # Store scanned ID
+    async with registration_lock:
+        session["scanned_id"] = scanned_data
+        session["status"] = "scanned"
+        session["scanned_at"] = datetime.now()
+    
+    print(f"   ✓ Scanned ID stored (hidden for security)")
+    print(f"   Status: Ready for final registration")
+    
+    return {
+        "success": True,
+        "session_id": session_id,
+        "status": "scanned",
+        "message": "ID scanned successfully. Please complete registration on dashboard."
+    }
+
+@app.post("/register/complete")
+async def complete_registration(
+    session_id: str = Form(...),
+    photo: UploadFile = File(None),
+    db: Session = Depends(get_db)
+):
+    """
+    STEP 3: Complete user registration with photo
+    
+    Creates user record with form data + scanned ID + photo.
+    """
+    print(f"\n✅ REGISTRATION STEP 3: Complete registration")
+    print(f"   Session: {session_id}")
+    
+    async with registration_lock:
+        session = registration_sessions.get(session_id)
+    
+    if not session:
+        return {
+            "success": False,
+            "error": "Session not found",
+            "message": "Invalid or expired session"
+        }
+    
+    if session["status"] != "scanned":
+        return {
+            "success": False,
+            "error": "ID not scanned",
+            "message": "Please scan ID on phone before completing registration"
+        }
+    
+    # Check timeout
+    elapsed = (datetime.now() - session["created_at"]).seconds
+    if elapsed > REGISTRATION_TIMEOUT_SECONDS:
+        return {
+            "success": False,
+            "error": "Session expired",
+            "message": "Registration session expired"
+        }
+    
+    user_data = session["user_data"]
+    scanned_id = session["scanned_id"]
+    
+    try:
+        # Save photo if provided
+        image_path = None
+        if photo:
+            # Create user folder
+            folder_name = f"{user_data['id_no']}_{user_data['full_name'].replace(' ', '_')}"
+            user_dir = os.path.join("database", folder_name)
+            os.makedirs(user_dir, exist_ok=True)
+            
+            # Save photo
+            filename = f"profile_{datetime.now().strftime('%Y%m%d%H%M%S')}.jpg"
+            image_path = os.path.join(user_dir, filename)
+            
+            contents = await photo.read()
+            with open(image_path, "wb") as f:
+                f.write(contents)
+            
+            print(f"   Photo saved: {image_path}")
+        
+        # Get department
+        dept = db.query(models.Department).filter(models.Department.name == user_data['department']).first()
+        if not dept:
+            # Create department if not exists
+            dept = models.Department(name=user_data['department'])
+            db.add(dept)
+            db.commit()
+            db.refresh(dept)
+        
+        # Create user
+        new_user = models.User(
+            full_name=user_data['full_name'],
+            id_no=user_data['id_no'],
+            department_id=dept.id,
+            role=models.RoleEnum[user_data['role'].lower()],
+            rfid_uid=scanned_id,  # The scanned ID becomes the RFID/Card UID
+            folder_name=folder_name if photo else None,
+            image_path=image_path.replace("\\", "/") if image_path else None,
+            is_active=True
+        )
+        
+        db.add(new_user)
+        db.commit()
+        db.refresh(new_user)
+        
+        # Mark session as completed
+        async with registration_lock:
+            session["status"] = "completed"
+            session["user_id"] = new_user.id
+        
+        print(f"   ✓ User registered: {new_user.full_name} (ID: {new_user.id_no})")
+        print(f"   ✓ Card UID: {scanned_id}")
+        
+        # Rebuild face database if photo was uploaded
+        if image_path:
+            print("   Rebuilding face database...")
+            face_system.build_database('database')
+        
+        return {
+            "success": True,
+            "message": f"User {new_user.full_name} registered successfully!",
+            "user": {
+                "id": new_user.id,
+                "full_name": new_user.full_name,
+                "id_no": new_user.id_no,
+                "rfid_uid": new_user.rfid_uid,
+                "department": new_user.department.name,
+                "role": new_user.role.value
+            }
+        }
+        
+    except Exception as e:
+        db.rollback()
+        print(f"❌ Registration error: {e}")
+        import traceback
+        traceback.print_exc()
+        return {
+            "success": False,
+            "error": "Registration failed",
+            "message": str(e)
+        }
+
+@app.get("/register/session/{session_id}")
+async def get_registration_session_status(session_id: str):
+    """Check registration session status (for polling)"""
+    async with registration_lock:
+        session = registration_sessions.get(session_id)
+    
+    if not session:
+        return {"exists": False, "status": "not_found"}
+    
+    elapsed = (datetime.now() - session["created_at"]).seconds
+    
+    return {
+        "exists": True,
+        "status": session["status"],
+        "user_data": session["user_data"],
+        "has_scanned_id": session["scanned_id"] is not None,
+        "elapsed_seconds": elapsed,
+        "timeout_seconds": REGISTRATION_TIMEOUT_SECONDS,
+        "expires_in": max(0, REGISTRATION_TIMEOUT_SECONDS - elapsed)
+    }
+
+@app.get("/register/active-sessions")
+async def list_registration_sessions():
+    """List all active registration sessions (admin/debug)"""
+    cleanup_expired_registration_sessions()
+    
+    active = []
+    async with registration_lock:
+        for session_id, session in registration_sessions.items():
+            if session["status"] in ["pending_scan", "scanned"]:
+                active.append({
+                    "session_id": session_id,
+                    "user": session["user_data"]["full_name"],
+                    "id_no": session["user_data"]["id_no"],
+                    "status": session["status"],
+                    "elapsed_seconds": (datetime.now() - session["created_at"]).seconds
+                })
+    
+    return {
+        "active_sessions": active,
+        "count": len(active)
+    }
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+#  PERSISTENT PHONE INPUT SYSTEM - NO EXPIRATION
+#  Always-ready phone page routes input to waiting dashboard
+# ═══════════════════════════════════════════════════════════════════════════
+
+# Dashboard waiting state: {dashboard_id: {status, received_id, timestamp}}
+dashboard_waiters: Dict[str, Dict] = {}
+waiter_lock = asyncio.Lock()
+
+# Phone submission queue (for routing to dashboards)
+phone_input_queue: List[Dict] = []
+queue_lock = asyncio.Lock()
+
+def generate_waiter_id() -> str:
+    """Generate unique waiter ID for dashboard"""
+    return f"WAIT_{datetime.now().strftime('%H%M%S')}_{uuid.uuid4().hex[:4]}"
+
+@app.post("/phone-waiter/start")
+async def start_phone_waiter():
+    """
+    Dashboard clicks "Assign RFID Card" → starts waiting for phone input
+    
+    Returns a waiter_id that dashboard uses to poll for input.
+    Phone page is always ready at fixed URL without any ID.
+    """
+    print(f"\n📡 DASHBOARD: Started waiting for phone input")
+    
+    waiter_id = generate_waiter_id()
+    
+    async with waiter_lock:
+        dashboard_waiters[waiter_id] = {
+            "waiter_id": waiter_id,
+            "status": "waiting",  # waiting, received
+            "received_id": None,
+            "started_at": datetime.now(),
+            "received_at": None
+        }
+    
+    # Fixed URL - no session ID needed
+    phone_url = "http://192.168.1.7:8000/static/dual_auth_phone.html?mode=register"
+    
+    print(f"   ✓ Waiter created: {waiter_id}")
+    print(f"   📱 Phone URL: {phone_url}")
+    
+    return {
+        "success": True,
+        "waiter_id": waiter_id,
+        "phone_url": phone_url,
+        "message": "Ready to receive phone input"
+    }
+
+@app.post("/phone-waiter/submit")
+async def submit_phone_input(
+    scanned_id: str = Body(..., embed=True),
+    device_info: str = Body(default="Phone", embed=True)
+):
+    """
+    Phone submits ID (always available, no session needed)
+    
+    Backend finds a waiting dashboard and routes the ID to it.
+    If no dashboard waiting, ID is queued for next dashboard.
+    """
+    scanned_id = scanned_id.upper().strip()
+    print(f"\n📱 PHONE INPUT: Received ID {scanned_id}")
+    
+    # Find a waiting dashboard
+    async with waiter_lock:
+        waiting_dashboards = [
+            (wid, w) for wid, w in dashboard_waiters.items()
+            if w["status"] == "waiting"
+        ]
+    
+    if waiting_dashboards:
+        # Route to the first waiting dashboard (FIFO)
+        waiter_id, waiter = waiting_dashboards[0]
+        
+        async with waiter_lock:
+            waiter["received_id"] = scanned_id
+            waiter["status"] = "received"
+            waiter["received_at"] = datetime.now()
+        
+        print(f"   ✓ Routed to dashboard waiter: {waiter_id}")
+        
+        return {
+            "success": True,
+            "message": "ID sent to dashboard",
+            "routed_to": waiter_id
+        }
+    else:
+        # No dashboard waiting - queue the input
+        async with queue_lock:
+            phone_input_queue.append({
+                "scanned_id": scanned_id,
+                "submitted_at": datetime.now(),
+                "device_info": device_info
+            })
+            # Keep only last 10 inputs
+            if len(phone_input_queue) > 10:
+                phone_input_queue.pop(0)
+        
+        print(f"   ⏳ No dashboard waiting - queued for next")
+        
+        return {
+            "success": True,
+            "message": "No dashboard waiting - ID queued",
+            "queued": True
+        }
+
+@app.get("/phone-waiter/{waiter_id}")
+async def get_waiter_status(waiter_id: str):
+    """
+    Dashboard polls for phone input
+    
+    Also checks if there's a queued input available.
+    """
+    async with waiter_lock:
+        waiter = dashboard_waiters.get(waiter_id)
+    
+    if not waiter:
+        return {
+            "exists": False,
+            "status": "not_found"
+        }
+    
+    # If waiting and there's a queued input, assign it
+    if waiter["status"] == "waiting":
+        async with queue_lock:
+            if phone_input_queue:
+                queued = phone_input_queue.pop(0)
+                waiter["received_id"] = queued["scanned_id"]
+                waiter["status"] = "received"
+                waiter["received_at"] = datetime.now()
+                print(f"   ✓ Assigned queued ID to waiter: {waiter_id}")
+    
+    elapsed = (datetime.now() - waiter["started_at"]).seconds if waiter["started_at"] else 0
+    
+    return {
+        "exists": True,
+        "waiter_id": waiter_id,
+        "status": waiter["status"],
+        "received_id": waiter["received_id"],
+        "elapsed_seconds": elapsed
+    }
+
+@app.post("/phone-waiter/cancel")
+async def cancel_phone_waiter(waiter_id: str = Body(..., embed=True)):
+    """Dashboard cancels waiting"""
+    async with waiter_lock:
+        if waiter_id in dashboard_waiters:
+            del dashboard_waiters[waiter_id]
+    
+    return {"success": True, "message": "Waiter cancelled"}
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+#  DUAL AUTHENTICATION SYSTEM - PHONE + LAPTOP
+#  Session-based two-factor authentication for multi-user support
+# ═══════════════════════════════════════════════════════════════════════════
+
+# Thread-safe session storage for concurrent users
+# session_id -> {uid, face_data, timestamp, status}
+dual_auth_sessions: Dict[str, Dict] = {}
+dual_auth_lock = asyncio.Lock()
+
+SESSION_TIMEOUT_SECONDS = 60  # Sessions expire after 60 seconds
+
+def generate_session_id() -> str:
+    """Generate unique session ID for each authentication attempt"""
+    return f"{datetime.now().strftime('%Y%m%d%H%M%S')}_{uuid.uuid4().hex[:8]}"
+
+def cleanup_expired_sessions():
+    """Remove expired sessions to prevent memory leaks"""
+    current_time = datetime.now()
+    expired = []
+    for session_id, session in dual_auth_sessions.items():
+        session_time = session.get('timestamp')
+        if session_time and (current_time - session_time).seconds > SESSION_TIMEOUT_SECONDS:
+            expired.append(session_id)
+    for session_id in expired:
+        del dual_auth_sessions[session_id]
+        print(f"🧹 Cleaned up expired session: {session_id}")
+
+@app.post("/dual-auth/scan-id")
+async def scan_id(
+    rfid_uid: str = Body(..., embed=True),
+    device_info: str = Body(default="Phone Scanner", embed=True),
+    db: Session = Depends(get_db)
+):
+    """
+    STEP 1: Phone scans ID (RFID/QR/NFC simulation)
+    
+    Creates a new authentication session with the UID.
+    Returns session_id that must be used for face verification.
+    """
+    rfid_uid = rfid_uid.upper().strip()
+    
+    print(f"\n📱 DUAL-AUTH STEP 1: ID scanned from {device_info}")
+    print(f"   UID: {rfid_uid}")
+    
+    # Cleanup old sessions periodically
+    cleanup_expired_sessions()
+    
+    # Verify UID exists in database
+    user = db.query(models.User).filter(models.User.rfid_uid == rfid_uid).first()
+    
+    if not user:
+        print(f"⛔ DENIED: Card {rfid_uid} not registered")
+        return {
+            "success": False,
+            "error": "Card not registered",
+            "message": f"RFID card {rfid_uid} is not registered in the system",
+            "session_id": None
+        }
+    
+    # Create new session
+    session_id = generate_session_id()
+    
+    async with dual_auth_lock:
+        dual_auth_sessions[session_id] = {
+            "rfid_uid": rfid_uid,
+            "user_id": user.id,
+            "id_no": user.id_no,
+            "full_name": user.full_name,
+            "face_data": None,  # Will be filled in step 2
+            "timestamp": datetime.now(),
+            "status": "pending_face",  # pending_face, verified, denied, expired
+            "device_info": device_info
+        }
+    
+    print(f"   ✓ Session created: {session_id}")
+    print(f"   User: {user.full_name} ({user.id_no})")
+    print(f"   Status: Waiting for face scan...")
+    
+    return {
+        "success": True,
+        "session_id": session_id,
+        "user": {
+            "id_no": user.id_no,
+            "full_name": user.full_name,
+            "rfid_uid": user.rfid_uid,
+            "department": user.department.name if user.department else "Unknown",
+            "role": user.role.value
+        },
+        "message": "ID verified. Please scan face within 60 seconds.",
+        "timeout_seconds": SESSION_TIMEOUT_SECONDS
+    }
+
+@app.post("/dual-auth/scan-face")
+async def scan_face(
+    session_id: str = Body(..., embed=True),
+    face_image: UploadFile = File(...),
+    device_info: str = Body(default="Laptop Camera", embed=True),
+    db: Session = Depends(get_db)
+):
+    """
+    STEP 2: Laptop scans face and associates with session
+    
+    Performs face recognition and stores result in session.
+    Triggers final verification automatically.
+    """
+    print(f"\n💻 DUAL-AUTH STEP 2: Face scan from {device_info}")
+    print(f"   Session: {session_id}")
+    
+    async with dual_auth_lock:
+        session = dual_auth_sessions.get(session_id)
+    
+    if not session:
+        print(f"⛔ ERROR: Session not found or expired")
+        return {
+            "success": False,
+            "access": "DENIED",
+            "error": "Session not found",
+            "message": "Invalid or expired session. Please scan ID again."
+        }
+    
+    if session.get("status") != "pending_face":
+        print(f"⛔ ERROR: Session already processed")
+        return {
+            "success": False,
+            "access": "DENIED", 
+            "error": "Session already processed",
+            "message": "This session has already been verified."
+        }
+    
+    # Check timeout
+    elapsed = (datetime.now() - session["timestamp"]).seconds
+    if elapsed > SESSION_TIMEOUT_SECONDS:
+        async with dual_auth_lock:
+            session["status"] = "expired"
+        print(f"⛔ ERROR: Session expired ({elapsed}s > {SESSION_TIMEOUT_SECONDS}s)")
+        return {
+            "success": False,
+            "access": "DENIED",
+            "error": "Session expired",
+            "message": f"Session expired after {SESSION_TIMEOUT_SECONDS} seconds. Please scan ID again."
+        }
+    
+    # Perform face recognition
+    try:
+        image_bytes = await face_image.read()
+        nparr = np.frombuffer(image_bytes, np.uint8)
+        frame = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
+        
+        if frame is None:
+            raise ValueError("Invalid image data")
+        
+        # Use existing face recognition system
+        rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+        results = face_system.recognize_faces(rgb_frame)
+        
+        if not results:
+            print(f"⛔ DENIED: No face detected")
+            async with dual_auth_lock:
+                session["status"] = "no_face"
+            
+            # Log failed attempt
+            log_failed_scan(db, session["id_no"], "No Face Detected",
+                           f"Dual-auth: No face detected for session {session_id}")
+            
+            return {
+                "success": False,
+                "access": "DENIED",
+                "error": "No face detected",
+                "message": "No face detected in image. Please try again."
+            }
+        
+        # Get best match
+        best_match = max(results, key=lambda x: x.get("confidence", 0))
+        recognized_name = best_match.get("name", "Unknown")
+        confidence = best_match.get("confidence", 0)
+        
+        print(f"   Face recognized: {recognized_name} (confidence: {confidence:.2f})")
+        
+        # Extract ID from recognized name (format: "folder_name - full_name")
+        recognized_id_no = None
+        recognized_full_name = recognized_name
+        
+        if " - " in recognized_name:
+            parts = recognized_name.split(" - ", 1)
+            recognized_id_no = parts[0].strip()
+            recognized_full_name = parts[1].strip()
+        
+        # Store face data in session
+        async with dual_auth_lock:
+            session["face_data"] = {
+                "id_no": recognized_id_no,
+                "full_name": recognized_full_name,
+                "confidence": confidence,
+                "all_matches": results
+            }
+        
+        # STEP 3: Auto-verify the dual authentication
+        return await verify_dual_auth_internal(session_id, db)
+        
+    except Exception as e:
+        print(f"❌ Error in face recognition: {e}")
+        import traceback
+        traceback.print_exc()
+        
+        async with dual_auth_lock:
+            session["status"] = "error"
+        
+        return {
+            "success": False,
+            "access": "DENIED",
+            "error": "Face recognition failed",
+            "message": str(e)
+        }
+
+async def verify_dual_auth_internal(session_id: str, db: Session):
+    """
+    STEP 3: Internal verification - compares ID and Face
+    Called automatically after face scan
+    """
+    print(f"\n🔐 DUAL-AUTH STEP 3: Verifying ID + Face match")
+    
+    async with dual_auth_lock:
+        session = dual_auth_sessions.get(session_id)
+    
+    if not session:
+        return {
+            "success": False,
+            "access": "DENIED",
+            "error": "Session lost"
+        }
+    
+    id_no_from_card = session["id_no"]
+    id_no_from_face = session["face_data"]["id_no"] if session["face_data"] else None
+    
+    print(f"   Card ID: {id_no_from_card}")
+    print(f"   Face ID: {id_no_from_face}")
+    
+    # Compare IDs
+    if id_no_from_face and id_no_from_face == id_no_from_card:
+        # MATCH! Grant access
+        print(f"✅ MATCH! Dual authentication successful")
+        
+        user = db.query(models.User).filter(models.User.id_no == id_no_from_card).first()
+        
+        # Log attendance
+        current_time = datetime.now()
+        today = date.today()
+        
+        if is_attendance_logged():
+            # Check existing log
+            existing_log = db.query(models.AttendanceLog).filter(
+                models.AttendanceLog.user_id == user.id,
+                models.AttendanceLog.log_date == today
+            ).order_by(models.AttendanceLog.time_in.desc()).first()
+            
+            if existing_log and existing_log.log_type == models.LogTypeEnum.time_out:
+                status_message = "TIME OUT"
+            else:
+                status_message = "TIME IN"
+            log_time = existing_log.time_in.strftime("%I:%M:%S %p") if existing_log else current_time.strftime("%I:%M:%S %p")
+        else:
+            status_message, log_time = record_successful_attendance(db, user.id, current_time)
+        
+        attendance_data = {
+            "action": status_message,
+            "time": log_time,
+            "date": today.strftime("%Y-%m-%d")
+        }
+        
+        user_data = {
+            "id_no": user.id_no,
+            "full_name": user.full_name,
+            "role": user.role.value,
+            "department": user.department.name if user.department else "Unknown",
+            "rfid_uid": user.rfid_uid
+        }
+        
+        # Mark session as verified
+        async with dual_auth_lock:
+            session["status"] = "verified"
+            session["result"] = {
+                "access": "GRANTED",
+                "user": user_data,
+                "attendance": attendance_data
+            }
+        
+        # Broadcast to dashboard
+        await broadcast_scan_result(user_data, attendance_data, db)
+        
+        print(f"   ✓ Access GRANTED - {status_message}")
+        
+        return {
+            "success": True,
+            "access": "GRANTED",
+            "gate_action": "OPEN",
+            "session_id": session_id,
+            "user": user_data,
+            "attendance": attendance_data,
+            "message": f"Welcome {user.full_name}! Dual authentication successful.",
+            "auth_method": "dual-auth (Phone ID + Laptop Face)"
+        }
+    
+    else:
+        # MISMATCH - Deny access
+        print(f"⛔ DENIED: Face and ID do not match!")
+        
+        async with dual_auth_lock:
+            session["status"] = "denied"
+        
+        # Log failed scan
+        log_failed_scan(db, id_no_from_card, "Dual-Auth Mismatch",
+                       f"Card: {id_no_from_card}, Face recognized: {id_no_from_face or 'Unknown'}")
+        
+        # Broadcast failure to dashboard
+        await broadcast_scan_result(
+            {"id_no": id_no_from_card, "full_name": session["full_name"], "rfid_uid": session["rfid_uid"]},
+            {"action": "FAILED", "time": datetime.now().strftime("%I:%M:%S %p"),
+             "failure_reason": f"Face mismatch - Card: {id_no_from_card}, Face: {id_no_from_face or 'Unknown'}"},
+            db
+        )
+        
+        return {
+            "success": False,
+            "access": "DENIED",
+            "gate_action": "CLOSE",
+            "session_id": session_id,
+            "error": "Face and ID mismatch",
+            "message": f"Face does not match the ID card. Card: {id_no_from_card}, Face recognized: {id_no_from_face or 'Unknown'}",
+            "details": {
+                "card_id": id_no_from_card,
+                "face_id": id_no_from_face
+            }
+        }
+
+@app.get("/dual-auth/session/{session_id}")
+async def get_session_status(session_id: str):
+    """Check the status of a dual-auth session (for polling)"""
+    async with dual_auth_lock:
+        session = dual_auth_sessions.get(session_id)
+    
+    if not session:
+        return {"exists": False, "status": "not_found"}
+    
+    return {
+        "exists": True,
+        "status": session["status"],
+        "user": {
+            "id_no": session["id_no"],
+            "full_name": session["full_name"]
+        },
+        "elapsed_seconds": (datetime.now() - session["timestamp"]).seconds,
+        "timeout_seconds": SESSION_TIMEOUT_SECONDS
+    }
+
+@app.get("/dual-auth/active-sessions")
+async def list_active_sessions():
+    """List all active dual-auth sessions (for debugging/monitoring)"""
+    cleanup_expired_sessions()
+    
+    active = []
+    async with dual_auth_lock:
+        for session_id, session in dual_auth_sessions.items():
+            if session["status"] == "pending_face":
+                active.append({
+                    "session_id": session_id,
+                    "user": session["full_name"],
+                    "id_no": session["id_no"],
+                    "elapsed_seconds": (datetime.now() - session["timestamp"]).seconds
+                })
+    
+    return {
+        "active_sessions": active,
+        "count": len(active)
+    }
+
+# ═══════════════════════════════════════════════════════════════════════════
+#  RFID PHONE SIMULATOR - TEMPORARY TEST MODE
+#  This endpoint simulates RFID hardware using phone/web input
+#  Can be replaced with real RFID hardware later without changing backend logic
+# ═══════════════════════════════════════════════════════════════════════════
+
+@app.post("/simulate_rfid_scan")
+async def simulate_rfid_scan(
+    request: Request,
+    rfid_uid: str = Body(..., embed=True),
+    device_info: str = Body(default="Phone Simulator", embed=True),
+    db: Session = Depends(get_db)
+):
+    """
+    Phone-based RFID Simulation Endpoint
+    
+    Accepts RFID UID from phone/web simulator and performs full verification:
+    1. Checks if face is currently recognized
+    2. Verifies UID exists in database
+    3. Matches face with UID owner
+    4. Logs attendance if successful
+    5. Broadcasts result to dashboard via WebSocket
+    
+    Returns:
+        - ACCESS GRANTED: Face + UID match → Gate opens
+        - ACCESS DENIED: Face missing, UID unknown, or mismatch
+    """
+    rfid_uid = rfid_uid.upper().strip()
+    
+    print(f"\n📱 PHONE SIMULATION: RFID scan received")
+    print(f"   UID: {rfid_uid}")
+    print(f"   Device: {device_info}")
+    
+    # ── STEP 1: Check for currently recognized face ─────────────────────────
+    current_face = get_current_face()
+    
+    if current_face is None:
+        print(f"⛔ DENIED: No face recognized before card scan")
+        return {
+            "success": False,
+            "access": "DENIED",
+            "gate_action": "CLOSE",
+            "reason": "No face recognized - please show your face to the camera first",
+            "user": None,
+            "attendance": None
+        }
+    
+    print(f"   Face recognized: {current_face['full_name']} ({current_face['id_no']})")
+    
+    # ── STEP 2: Look up RFID card in database ────────────────────────────────
+    user = db.query(models.User).filter(models.User.rfid_uid == rfid_uid).first()
+    
+    if not user:
+        print(f"⛔ DENIED: RFID card {rfid_uid} not registered")
+        # Log failed scan
+        log_failed_scan(db, rfid_uid, "Card Not Registered", 
+                       f"Phone simulation - Card {rfid_uid} not in database")
+        
+        # Broadcast to website
+        await broadcast_scan_result(
+            {"id_no": "Unknown", "full_name": "Unknown Card", "rfid_uid": rfid_uid},
+            {"action": "FAILED", "time": datetime.now().strftime("%I:%M:%S %p"),
+             "failure_reason": "Card not registered"},
+            db
+        )
+        
+        return {
+            "success": False,
+            "access": "DENIED",
+            "gate_action": "CLOSE",
+            "reason": f"RFID card {rfid_uid} is not registered in the system",
+            "user": None,
+            "attendance": None
+        }
+    
+    print(f"   Card owner: {user.full_name} ({user.id_no})")
+    
+    # ── STEP 3: Verify face matches RFID owner ─────────────────────────────
+    if current_face["id_no"] != user.id_no:
+        print(f"⛔ DENIED: Face mismatch!")
+        print(f"   Face: {current_face['full_name']} ({current_face['id_no']})")
+        print(f"   Card: {user.full_name} ({user.id_no})")
+        
+        # Log failed scan
+        log_failed_scan(db, user.id_no, "Face Mismatch",
+                       f"Face {current_face['full_name']} but card belongs to {user.full_name}")
+        
+        user_data = {
+            "id_no": user.id_no,
+            "full_name": user.full_name,
+            "role": user.role.value,
+            "department": user.department.name if user.department else "Unknown",
+            "folder_name": user.folder_name,
+            "image_path": user.image_path,
+            "rfid_uid": user.rfid_uid
+        }
+        
+        # Broadcast mismatch to website
+        await broadcast_scan_result(
+            user_data,
+            {"action": "FAILED", "time": datetime.now().strftime("%I:%M:%S %p"),
+             "failure_reason": f"Face mismatch - Face: {current_face['full_name']}"},
+            db
+        )
+        
+        # Clear face state (prevent reuse)
+        clear_current_face()
+        
+        return {
+            "success": False,
+            "access": "DENIED",
+            "gate_action": "CLOSE",
+            "reason": f"Face does not match card owner. Face: {current_face['full_name']}, Card: {user.full_name}",
+            "user": user_data,
+            "face_user": current_face,
+            "attendance": None
+        }
+    
+    # ── STEP 4: MATCH! Grant access ────────────────────────────────────────
+    print(f"✅ GRANTED: Face + RFID verified for {user.full_name}")
+    
+    current_time = datetime.now()
+    today = date.today()
+    
+    # Log attendance
+    if is_attendance_logged():
+        # Attendance already logged by another path
+        print(f"   Attendance already logged")
+        existing_log = db.query(models.AttendanceLog).filter(
+            models.AttendanceLog.user_id == user.id,
+            models.AttendanceLog.log_date == today
+        ).order_by(models.AttendanceLog.time_in.desc()).first()
+        
+        if existing_log and existing_log.log_type == models.LogTypeEnum.time_out:
+            status_message = "TIME OUT"
+        else:
+            status_message = "TIME IN"
+        log_time = existing_log.time_in.strftime("%I:%M:%S %p") if existing_log else current_time.strftime("%I:%M:%S %p")
+    else:
+        # Log attendance now
+        status_message, log_time = record_successful_attendance(db, user.id, current_time)
+        print(f"   Attendance: {status_message} at {log_time}")
+    
+    attendance_data = {
+        "action": status_message,
+        "time": log_time,
+        "date": today.strftime("%Y-%m-%d")
+    }
+    
+    user_data = {
+        "id_no": user.id_no,
+        "full_name": user.full_name,
+        "role": user.role.value,
+        "department": user.department.name if user.department else "Unknown",
+        "folder_name": user.folder_name,
+        "image_path": user.image_path,
+        "rfid_uid": user.rfid_uid
+    }
+    
+    # Broadcast success to website
+    await broadcast_scan_result(user_data, attendance_data, db)
+    
+    # Clear face state
+    clear_current_face()
+    
+    # Return success response
+    return {
+        "success": True,
+        "access": "GRANTED",
+        "gate_action": "OPEN",
+        "reason": f"Welcome {user.full_name}! Face + RFID verified successfully.",
+        "user": user_data,
+        "attendance": attendance_data,
+        "simulation_note": f"Test mode via {device_info} - replace with real RFID hardware later"
+    }
 
 
 # ═══════════════════════════════════════════════════════════════════════════

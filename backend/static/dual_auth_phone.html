@@ -1,0 +1,676 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Dual Auth - Phone ID Scanner</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+        body {
+            font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            min-height: 100vh;
+            padding: 20px;
+            color: white;
+        }
+        .container {
+            max-width: 400px;
+            margin: 0 auto;
+        }
+        .header {
+            text-align: center;
+            margin-bottom: 30px;
+        }
+        .header h1 {
+            font-size: 24px;
+            margin-bottom: 8px;
+        }
+        .header p {
+            opacity: 0.9;
+            font-size: 14px;
+        }
+        .mode-indicator {
+            background: rgba(255,255,255,0.2);
+            border-radius: 20px;
+            padding: 10px 20px;
+            text-align: center;
+            margin-bottom: 20px;
+            backdrop-filter: blur(10px);
+        }
+        .mode-indicator .device {
+            font-weight: 600;
+            font-size: 16px;
+        }
+        .mode-indicator .role {
+            font-size: 12px;
+            opacity: 0.8;
+        }
+        .mode-selector {
+            display: flex;
+            gap: 8px;
+            margin-bottom: 20px;
+            justify-content: center;
+        }
+        .mode-btn {
+            flex: 1;
+            padding: 12px 8px;
+            border: none;
+            border-radius: 12px;
+            background: rgba(255,255,255,0.2);
+            color: white;
+            font-size: 13px;
+            font-weight: 600;
+            cursor: pointer;
+            transition: all 0.3s;
+            backdrop-filter: blur(10px);
+        }
+        .mode-btn:hover {
+            background: rgba(255,255,255,0.3);
+        }
+        .mode-btn.active {
+            background: white;
+            color: #667eea;
+        }
+        .card {
+            background: white;
+            border-radius: 20px;
+            padding: 25px;
+            margin-bottom: 20px;
+            box-shadow: 0 10px 40px rgba(0,0,0,0.2);
+        }
+        .card-title {
+            color: #333;
+            font-size: 16px;
+            font-weight: 600;
+            margin-bottom: 15px;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+        .display {
+            background: #1a1a2e;
+            border-radius: 15px;
+            padding: 20px;
+            text-align: center;
+            margin-bottom: 20px;
+        }
+        .display .uid {
+            font-family: 'Courier New', monospace;
+            font-size: 28px;
+            font-weight: 700;
+            color: #00ff88;
+            letter-spacing: 2px;
+            min-height: 40px;
+        }
+        .display .label {
+            color: #888;
+            font-size: 12px;
+            margin-top: 8px;
+        }
+        .numpad {
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            gap: 12px;
+            margin-bottom: 20px;
+        }
+        .numpad button {
+            aspect-ratio: 1;
+            border: none;
+            background: #f0f0f0;
+            border-radius: 15px;
+            font-size: 24px;
+            font-weight: 600;
+            color: #333;
+            cursor: pointer;
+            transition: all 0.2s;
+        }
+        .numpad button:active {
+            background: #667eea;
+            color: white;
+            transform: scale(0.95);
+        }
+        .numpad button.action {
+            background: #ff4757;
+            color: white;
+        }
+        .numpad button.action.clear {
+            background: #ffa502;
+        }
+        .action-btn {
+            width: 100%;
+            padding: 18px;
+            border: none;
+            border-radius: 15px;
+            font-size: 18px;
+            font-weight: 600;
+            cursor: pointer;
+            transition: all 0.3s;
+            margin-bottom: 12px;
+        }
+        .action-btn.primary {
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            color: white;
+        }
+        .action-btn:disabled {
+            opacity: 0.5;
+            cursor: not-allowed;
+        }
+        .action-btn:active:not(:disabled) {
+            transform: scale(0.98);
+        }
+        .test-cards {
+            background: white;
+            border-radius: 20px;
+            padding: 20px;
+            margin-bottom: 20px;
+        }
+        .test-cards h3 {
+            color: #333;
+            font-size: 14px;
+            margin-bottom: 12px;
+        }
+        .test-btn {
+            width: 100%;
+            padding: 12px;
+            margin-bottom: 8px;
+            border: 1px solid #e0e0e0;
+            border-radius: 10px;
+            background: white;
+            color: #333;
+            font-size: 14px;
+            cursor: pointer;
+            text-align: left;
+            display: flex;
+            justify-content: space-between;
+        }
+        .test-btn:active {
+            background: #f0f0f0;
+        }
+        .test-btn .uid {
+            font-family: monospace;
+            color: #667eea;
+            font-weight: 600;
+        }
+        .status {
+            background: rgba(255,255,255,0.95);
+            border-radius: 15px;
+            padding: 20px;
+            text-align: center;
+            min-height: 100px;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+        }
+        .status.waiting {
+            color: #666;
+        }
+        .status.pending {
+            color: #f39c12;
+        }
+        .status.success {
+            color: #27ae60;
+        }
+        .status.error {
+            color: #e74c3c;
+        }
+        .status-icon {
+            font-size: 40px;
+            margin-bottom: 10px;
+        }
+        .status-text {
+            font-size: 16px;
+            font-weight: 600;
+        }
+        .status-detail {
+            font-size: 12px;
+            margin-top: 5px;
+            opacity: 0.8;
+        }
+        .session-info {
+            background: rgba(255,255,255,0.2);
+            border-radius: 10px;
+            padding: 15px;
+            margin-top: 15px;
+            font-size: 12px;
+        }
+        .session-info .label {
+            opacity: 0.8;
+            margin-bottom: 4px;
+        }
+        .session-info .value {
+            font-family: monospace;
+            word-break: break-all;
+        }
+        .hidden {
+            display: none !important;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="header">
+            <h1>🔐 Dual Authentication</h1>
+            <p>Phone ID Scanner</p>
+        </div>
+
+        <div class="mode-indicator">
+            <div class="device" id="modeTitle">📱 Phone Scanner</div>
+            <div class="role" id="modeSubtitle">Select mode below</div>
+        </div>
+
+        <!-- Mode Selector -->
+        <div class="mode-selector">
+            <button class="mode-btn" id="btnRegister" onclick="setMode('register')">📝 Register</button>
+            <button class="mode-btn" id="btnVerify" onclick="setMode('verify')">✅ Verify</button>
+            <button class="mode-btn" id="btnDualAuth" onclick="setMode('dualauth')">👤+📱 Dual Auth</button>
+        </div>
+
+        <div class="card">
+            <div class="card-title">
+                <span>🔢</span>
+                <span>Enter Card UID</span>
+            </div>
+            
+            <div class="display">
+                <div class="uid" id="uidDisplay">----</div>
+                <div class="label">RFID Card UID</div>
+            </div>
+
+            <div class="numpad">
+                <button onclick="appendDigit('1')">1</button>
+                <button onclick="appendDigit('2')">2</button>
+                <button onclick="appendDigit('3')">3</button>
+                <button onclick="appendDigit('4')">4</button>
+                <button onclick="appendDigit('5')">5</button>
+                <button onclick="appendDigit('6')">6</button>
+                <button onclick="appendDigit('7')">7</button>
+                <button onclick="appendDigit('8')">8</button>
+                <button onclick="appendDigit('9')">9</button>
+                <button class="action clear" onclick="clearUID()">C</button>
+                <button onclick="appendDigit('0')">0</button>
+                <button class="action" onclick="backspace()">←</button>
+            </div>
+
+            <button class="action-btn primary" id="scanBtn" onclick="scanID()" disabled>
+                📲 Scan ID & Create Session
+            </button>
+        </div>
+
+        <div class="test-cards">
+            <h3>🧪 Quick Test Cards</h3>
+            <button class="test-btn" onclick="setUID('9F122DFC')">
+                Patricia Wannie Perez
+                <span class="uid">9F122DFC</span>
+            </button>
+            <button class="test-btn" onclick="setUID('BFC40EFC')">
+                Nino Lucido
+                <span class="uid">BFC40EFC</span>
+            </button>
+            <button class="test-btn" onclick="setUID('7FD61EFC')">
+                Ezekiel Cuenca
+                <span class="uid">7FD61EFC</span>
+            </button>
+            <button class="test-btn" onclick="setUID('BFB630FC')">
+                Armandy Bollozos
+                <span class="uid">BFB630FC</span>
+            </button>
+        </div>
+
+        <div class="status waiting" id="statusBox">
+            <div class="status-icon">⏳</div>
+            <div class="status-text">Waiting for ID scan...</div>
+            <div class="status-detail">Enter UID or tap a test card</div>
+        </div>
+
+        <div class="session-info hidden" id="sessionInfo">
+            <div class="label">Session ID:</div>
+            <div class="value" id="sessionId">-</div>
+        </div>
+    </div>
+
+    <script>
+        let currentUID = '';
+        let activeSession = null;
+        let pollInterval = null;
+        let currentMode = 'dualauth'; // register, verify, dualauth
+
+        const API_BASE = window.location.origin;
+        
+        // Check URL params for mode
+        const urlParams = new URLSearchParams(window.location.search);
+        const urlMode = urlParams.get('mode');
+        
+        // Set initial mode from URL or default to dualauth
+        if (urlMode === 'register') {
+            setMode('register');
+        } else if (urlMode === 'verify') {
+            setMode('verify');
+        } else {
+            setMode('dualauth');
+        }
+        
+        function setMode(mode) {
+            currentMode = mode;
+            
+            // Update button states
+            document.querySelectorAll('.mode-btn').forEach(btn => btn.classList.remove('active'));
+            document.getElementById('btn' + mode.charAt(0).toUpperCase() + mode.slice(1)).classList.add('active');
+            
+            // Update UI based on mode
+            const modeTitle = document.getElementById('modeTitle');
+            const modeSubtitle = document.getElementById('modeSubtitle');
+            const cardTitle = document.querySelector('.card-title span:last-child');
+            const displayLabel = document.querySelector('.display .label');
+            const scanBtn = document.getElementById('scanBtn');
+            const testCards = document.querySelector('.test-cards');
+            
+            if (mode === 'register') {
+                modeTitle.textContent = '📝 Registration Mode';
+                modeSubtitle.textContent = 'Always Ready - Enter ID anytime';
+                cardTitle.textContent = 'Enter New User ID';
+                displayLabel.textContent = 'ID Number';
+                scanBtn.textContent = '📤 Send to Dashboard';
+                testCards.style.display = 'none';
+            } else if (mode === 'verify') {
+                modeTitle.textContent = '✅ Verification Mode';
+                modeSubtitle.textContent = 'Enter ID to verify user';
+                cardTitle.textContent = 'Enter User ID';
+                displayLabel.textContent = 'ID Number';
+                scanBtn.textContent = '🔍 Verify User';
+                testCards.style.display = 'block';
+            } else {
+                modeTitle.textContent = '👤+� Dual Auth Mode';
+                modeSubtitle.textContent = 'Scan ID then verify face on laptop';
+                cardTitle.textContent = 'Enter Card UID';
+                displayLabel.textContent = 'UID';
+                scanBtn.textContent = '📲 Scan ID & Create Session';
+                testCards.style.display = 'block';
+            }
+            
+            clearUID();
+        }
+
+        function appendDigit(digit) {
+            if (currentUID.length < 12) {
+                currentUID += digit;
+                updateDisplay();
+            }
+        }
+
+        function backspace() {
+            currentUID = currentUID.slice(0, -1);
+            updateDisplay();
+        }
+
+        function clearUID() {
+            currentUID = '';
+            updateDisplay();
+            resetStatus();
+        }
+
+        function setUID(uid) {
+            currentUID = uid;
+            updateDisplay();
+        }
+
+        function updateDisplay() {
+            const display = document.getElementById('uidDisplay');
+            display.textContent = currentUID || '----';
+            document.getElementById('scanBtn').disabled = currentUID.length < 4;
+        }
+
+        function resetStatus() {
+            const status = document.getElementById('statusBox');
+            status.className = 'status waiting';
+            status.innerHTML = `
+                <div class="status-icon">⏳</div>
+                <div class="status-text">Waiting for ID scan...</div>
+                <div class="status-detail">Enter UID or tap a test card</div>
+            `;
+            document.getElementById('sessionInfo').classList.add('hidden');
+            if (pollInterval) {
+                clearInterval(pollInterval);
+                pollInterval = null;
+            }
+        }
+
+        async function scanID() {
+            const btn = document.getElementById('scanBtn');
+            btn.disabled = true;
+            btn.textContent = '📡 Sending...';
+
+            // Registration mode - submit to phone-waiter (no listener_id needed!)
+            if (currentMode === 'register') {
+                // Validate 11-digit ID
+                if (currentUID.length !== 11) {
+                    showErrorStatus('Please enter exactly 11 digits');
+                    btn.disabled = false;
+                    btn.textContent = '📤 Send to Dashboard';
+                    return;
+                }
+                
+                try {
+                    const response = await fetch(`${API_BASE}/phone-waiter/submit`, {
+                        method: 'POST',
+                        headers: {
+                            'Content-Type': 'application/json',
+                        },
+                        body: JSON.stringify({
+                            scanned_id: currentUID,
+                            device_info: 'Phone Registration'
+                        })
+                    });
+
+                    const data = await response.json();
+
+                    if (data.success) {
+                        showRegistrationSuccessStatus(data);
+                    } else {
+                        showErrorStatus(data.message || 'Failed to submit ID');
+                    }
+                } catch (error) {
+                    showErrorStatus('Network error: ' + error.message);
+                } finally {
+                    btn.disabled = false;
+                    btn.textContent = '📤 Send to Dashboard';
+                }
+                return;
+            }
+            
+            // Verification mode - check user exists and log attendance
+            if (currentMode === 'verify') {
+                if (currentUID.length < 4) {
+                    showErrorStatus('Please enter at least 4 digits');
+                    btn.disabled = false;
+                    btn.textContent = '🔍 Verify User';
+                    return;
+                }
+                
+                try {
+                    // First check if user exists
+                    const checkRes = await fetch(`${API_BASE}/users/by-rfid/${currentUID}`);
+                    const checkData = await checkRes.json();
+                    
+                    if (!checkData.success || !checkData.user) {
+                        showErrorStatus('❌ User not found. ID: ' + currentUID);
+                        btn.disabled = false;
+                        btn.textContent = '🔍 Verify User';
+                        return;
+                    }
+                    
+                    const user = checkData.user;
+                    
+                    // Log the verification (attendance) via phone verify endpoint
+                    const logRes = await fetch(`${API_BASE}/verify_phone`, {
+                        method: 'POST',
+                        headers: {
+                            'Content-Type': 'application/json',
+                        },
+                        body: JSON.stringify({
+                            rfid_uid: currentUID,
+                            device_info: 'Phone Scanner'
+                        })
+                    });
+                    
+                    const logData = await logRes.json();
+                    
+                    if (logData.success) {
+                        showVerifySuccessStatus(user, logData);
+                    } else {
+                        showErrorStatus('User found but failed to log: ' + (logData.error || 'Unknown error'));
+                    }
+                } catch (error) {
+                    showErrorStatus('Network error: ' + error.message);
+                } finally {
+                    btn.disabled = false;
+                    btn.textContent = '🔍 Verify User';
+                }
+                return;
+            }
+
+            // Normal dual-auth mode
+            try {
+                const response = await fetch(`${API_BASE}/dual-auth/scan-id`, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                    },
+                    body: JSON.stringify({
+                        rfid_uid: currentUID,
+                        device_info: 'Phone Web Scanner'
+                    })
+                });
+
+                const data = await response.json();
+
+                if (data.success) {
+                    activeSession = data.session_id;
+                    showPendingStatus(data);
+                    startPolling(data.session_id);
+                } else {
+                    showErrorStatus(data.message || 'Card not registered');
+                }
+            } catch (error) {
+                showErrorStatus('Network error: ' + error.message);
+            } finally {
+                btn.disabled = false;
+                btn.textContent = '📲 Scan ID & Create Session';
+            }
+        }
+        
+        function showRegistrationSuccessStatus() {
+            const status = document.getElementById('statusBox');
+            status.className = 'status success';
+            status.innerHTML = `
+                <div class="status-icon">✅</div>
+                <div class="status-text">ID Submitted!</div>
+                <div class="status-detail">Dashboard received: ${currentUID}</div>
+            `;
+            // Play success sound
+            try {
+                const audio = new Audio('data:audio/wav;base64,UklGRnoGAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQoGAACBhYqFbF1fdJivrJBhNjVgodDbq2EcBjiR1/LDciUFLIHO8tiJNwgZaLvt559NEAxQp+PwtmMcBjiR1/LDciUFLIHO8tiJNwgZaLvt559NEAxQp+PwtmMcBjiR1/LDciUFLIHO8tiJNwgZaLvt559NEAxQp+PwtmMcBjiR1/LDciUFLIHO8tiJNwgZaLvt559NEAxQp+PwtmMcBjg=');
+                audio.play();
+            } catch(e) {}
+        }
+
+        function showVerifySuccessStatus(user, logData) {
+            const status = document.getElementById('statusBox');
+            status.className = 'status success';
+            status.innerHTML = `
+                <div class="status-icon">✅</div>
+                <div class="status-text">✓ VERIFIED: ${user.full_name}</div>
+                <div class="status-detail">
+                    ID: ${user.id_no}<br>
+                    Dept: ${user.department}<br>
+                    ${logData.action || 'TIME_IN'} at ${logData.time || new Date().toLocaleTimeString()}
+                </div>
+            `;
+            // Play success sound
+            try {
+                const audio = new Audio('data:audio/wav;base64,UklGRnoGAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQoGAACBhYqFbF1fdJivrJBhNjVgodDbq2EcBjiR1/LDciUFLIHO8tiJNwgZaLvt559NEAxQp+PwtmMcBjiR1/LDciUFLIHO8tiJNwgZaLvt559NEAxQp+PwtmMcBjg=');
+                audio.play();
+            } catch(e) {}
+        }
+
+        function showPendingStatus(data) {
+            const status = document.getElementById('statusBox');
+            status.className = 'status pending';
+            status.innerHTML = `
+                <div class="status-icon">👤</div>
+                <div class="status-text">ID Verified: ${data.user.full_name}</div>
+                <div class="status-detail">Waiting for face scan on laptop... (${data.timeout_seconds}s)</div>
+            `;
+            document.getElementById('sessionId').textContent = data.session_id;
+            document.getElementById('sessionInfo').classList.remove('hidden');
+        }
+
+        function showSuccessStatus(data) {
+            const status = document.getElementById('statusBox');
+            status.className = 'status success';
+            status.innerHTML = `
+                <div class="status-icon">✅</div>
+                <div class="status-text">ACCESS GRANTED!</div>
+                <div class="status-detail">${data.user.full_name} - ${data.attendance.action} at ${data.attendance.time}</div>
+            `;
+            
+            // Play success sound if available
+            try {
+                const audio = new Audio('data:audio/wav;base64,UklGRnoGAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQoGAACBhYqFbF1fdJivrJBhNjVgodDbq2EcBj+a2/LDciUFLIHO8tiJNwgZaLvt559NEAxQp+PwtmMcBjiR1/LMeSwFJHfH8N2QQAoUXrTp66hVFApGn+DyvmwhBTGH0fPTgjMGHm7A7+OZSA0PVanu87plHQUuh9Dz2YU2Bhxqv+zplkcODVGm5O+4ZSAEMYrO89GFNwYdcfDr4ZdJDQtPp+XysWUeBjqS1/LNfi0GI33R8tOENAcdcO+7mm0hBjqS1/LNfi0GI33R8tOENAcdcO+7mm0hBjqS1/LNfi0GI33R8tOENAcdcO+7mm0hBjqS1/LNfi0GI33R8tOENAcdcO+7mm0hBjg==');
+                audio.play();
+            } catch(e) {}
+        }
+
+        function showDeniedStatus(data) {
+            const status = document.getElementById('statusBox');
+            status.className = 'status error';
+            status.innerHTML = `
+                <div class="status-icon">❌</div>
+                <div class="status-text">ACCESS DENIED</div>
+                <div class="status-detail">${data.message || 'Face and ID do not match'}</div>
+            `;
+        }
+
+        function showErrorStatus(message) {
+            const status = document.getElementById('statusBox');
+            status.className = 'status error';
+            status.innerHTML = `
+                <div class="status-icon">⚠️</div>
+                <div class="status-text">Error</div>
+                <div class="status-detail">${message}</div>
+            `;
+        }
+
+        function startPolling(sessionId) {
+            pollInterval = setInterval(async () => {
+                try {
+                    const response = await fetch(`${API_BASE}/dual-auth/session/${sessionId}`);
+                    const data = await response.json();
+
+                    if (data.status === 'verified') {
+                        clearInterval(pollInterval);
+                        // Get final result
+                        const result = data.result || {};
+                        showSuccessStatus(result);
+                    } else if (data.status === 'denied') {
+                        clearInterval(pollInterval);
+                        showDeniedStatus(data);
+                    } else if (data.status === 'expired') {
+                        clearInterval(pollInterval);
+                        showErrorStatus('Session expired - please scan ID again');
+                    } else if (data.status === 'not_found') {
+                        clearInterval(pollInterval);
+                        showErrorStatus('Session not found');
+                    }
+                    // pending_face - keep polling
+                } catch (error) {
+                    console.error('Poll error:', error);
+                }
+            }, 2000); // Poll every 2 seconds
+        }
+    </script>
+</body>
+</html>

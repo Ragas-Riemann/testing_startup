@@ -1,0 +1,637 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Dual Auth - Laptop Face Scanner</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+        body {
+            font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+            background: linear-gradient(135deg, #11998e 0%, #38ef7d 100%);
+            min-height: 100vh;
+            padding: 20px;
+            color: white;
+        }
+        .container {
+            max-width: 900px;
+            margin: 0 auto;
+        }
+        .header {
+            text-align: center;
+            margin-bottom: 30px;
+        }
+        .header h1 {
+            font-size: 32px;
+            margin-bottom: 8px;
+        }
+        .header p {
+            opacity: 0.9;
+            font-size: 16px;
+        }
+        .mode-indicator {
+            background: rgba(255,255,255,0.2);
+            border-radius: 20px;
+            padding: 15px 30px;
+            text-align: center;
+            margin-bottom: 20px;
+            backdrop-filter: blur(10px);
+        }
+        .mode-indicator .device {
+            font-weight: 600;
+            font-size: 18px;
+        }
+        .mode-indicator .role {
+            font-size: 14px;
+            opacity: 0.8;
+        }
+        .grid {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 20px;
+        }
+        @media (max-width: 768px) {
+            .grid {
+                grid-template-columns: 1fr;
+            }
+        }
+        .card {
+            background: white;
+            border-radius: 20px;
+            padding: 25px;
+            box-shadow: 0 10px 40px rgba(0,0,0,0.2);
+            color: #333;
+        }
+        .card-title {
+            font-size: 18px;
+            font-weight: 600;
+            margin-bottom: 20px;
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }
+        .camera-container {
+            position: relative;
+            background: #1a1a2e;
+            border-radius: 15px;
+            overflow: hidden;
+            aspect-ratio: 4/3;
+        }
+        .camera-container video {
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+            transform: scaleX(-1); /* Mirror effect */
+        }
+        .camera-overlay {
+            position: absolute;
+            top: 0;
+            left: 0;
+            right: 0;
+            bottom: 0;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            pointer-events: none;
+        }
+        .face-frame {
+            width: 250px;
+            height: 250px;
+            border: 3px dashed rgba(255,255,255,0.5);
+            border-radius: 50%;
+            position: relative;
+        }
+        .face-frame.scanning {
+            border-color: #38ef7d;
+            animation: pulse 1.5s infinite;
+        }
+        .face-frame.detected {
+            border-color: #00ff88;
+            border-style: solid;
+            box-shadow: 0 0 30px rgba(0,255,136,0.5);
+        }
+        @keyframes pulse {
+            0%, 100% { transform: scale(1); opacity: 1; }
+            50% { transform: scale(1.05); opacity: 0.7; }
+        }
+        .scan-line {
+            position: absolute;
+            left: 0;
+            right: 0;
+            height: 2px;
+            background: linear-gradient(90deg, transparent, #38ef7d, transparent);
+            animation: scan 2s linear infinite;
+        }
+        @keyframes scan {
+            0% { top: 0; }
+            100% { top: 100%; }
+        }
+        .camera-status {
+            position: absolute;
+            bottom: 15px;
+            left: 50%;
+            transform: translateX(-50%);
+            background: rgba(0,0,0,0.7);
+            color: white;
+            padding: 8px 16px;
+            border-radius: 20px;
+            font-size: 12px;
+            white-space: nowrap;
+        }
+        .input-group {
+            margin-bottom: 20px;
+        }
+        .input-group label {
+            display: block;
+            font-size: 14px;
+            font-weight: 600;
+            margin-bottom: 8px;
+            color: #666;
+        }
+        .input-group input {
+            width: 100%;
+            padding: 15px;
+            border: 2px solid #e0e0e0;
+            border-radius: 12px;
+            font-size: 16px;
+            font-family: monospace;
+            transition: border-color 0.3s;
+        }
+        .input-group input:focus {
+            outline: none;
+            border-color: #11998e;
+        }
+        .action-btn {
+            width: 100%;
+            padding: 18px;
+            border: none;
+            border-radius: 15px;
+            font-size: 16px;
+            font-weight: 600;
+            cursor: pointer;
+            transition: all 0.3s;
+            margin-bottom: 12px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 10px;
+        }
+        .action-btn.primary {
+            background: linear-gradient(135deg, #11998e 0%, #38ef7d 100%);
+            color: white;
+        }
+        .action-btn.secondary {
+            background: #f0f0f0;
+            color: #333;
+        }
+        .action-btn:disabled {
+            opacity: 0.5;
+            cursor: not-allowed;
+        }
+        .action-btn:active:not(:disabled) {
+            transform: scale(0.98);
+        }
+        .status-box {
+            background: #f8f9fa;
+            border-radius: 15px;
+            padding: 20px;
+            margin-top: 20px;
+            text-align: center;
+        }
+        .status-box.waiting {
+            border-left: 4px solid #ffc107;
+        }
+        .status-box.success {
+            border-left: 4px solid #28a745;
+            background: #d4edda;
+        }
+        .status-box.error {
+            border-left: 4px solid #dc3545;
+            background: #f8d7da;
+        }
+        .status-icon {
+            font-size: 48px;
+            margin-bottom: 10px;
+        }
+        .status-text {
+            font-size: 18px;
+            font-weight: 600;
+            color: #333;
+        }
+        .status-detail {
+            font-size: 14px;
+            color: #666;
+            margin-top: 5px;
+        }
+        .active-sessions {
+            background: white;
+            border-radius: 20px;
+            padding: 25px;
+            margin-top: 20px;
+            box-shadow: 0 10px 40px rgba(0,0,0,0.2);
+        }
+        .active-sessions h2 {
+            font-size: 18px;
+            margin-bottom: 15px;
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }
+        .session-list {
+            max-height: 200px;
+            overflow-y: auto;
+        }
+        .session-item {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            padding: 12px;
+            border: 1px solid #e0e0e0;
+            border-radius: 10px;
+            margin-bottom: 8px;
+            cursor: pointer;
+            transition: all 0.2s;
+        }
+        .session-item:hover {
+            background: #f8f9fa;
+            border-color: #11998e;
+        }
+        .session-item.selected {
+            background: #e8f5e9;
+            border-color: #38ef7d;
+        }
+        .session-item .user {
+            font-weight: 600;
+            color: #333;
+        }
+        .session-item .time {
+            font-size: 12px;
+            color: #888;
+        }
+        .empty-state {
+            text-align: center;
+            padding: 30px;
+            color: #888;
+        }
+        .instructions {
+            background: rgba(255,255,255,0.1);
+            border-radius: 15px;
+            padding: 20px;
+            margin-top: 20px;
+            backdrop-filter: blur(10px);
+        }
+        .instructions h3 {
+            margin-bottom: 15px;
+            font-size: 16px;
+        }
+        .instructions ol {
+            padding-left: 20px;
+            line-height: 1.8;
+        }
+        .instructions li {
+            margin-bottom: 8px;
+        }
+        .hidden {
+            display: none !important;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="header">
+            <h1>🔐 Dual Authentication</h1>
+            <p>Laptop Face Recognition Station</p>
+        </div>
+
+        <div class="mode-indicator">
+            <div class="device">💻 Laptop Camera</div>
+            <div class="role">STEP 2: Scan Face & Verify Session</div>
+        </div>
+
+        <div class="grid">
+            <div class="card">
+                <div class="card-title">
+                    <span>📹</span>
+                    <span>Live Camera Feed</span>
+                </div>
+                
+                <div class="camera-container">
+                    <video id="video" autoplay playsinline></video>
+                    <div class="camera-overlay">
+                        <div class="face-frame" id="faceFrame">
+                            <div class="scan-line"></div>
+                        </div>
+                    </div>
+                    <div class="camera-status" id="cameraStatus">Initializing camera...</div>
+                </div>
+
+                <button class="action-btn secondary" id="toggleCameraBtn" onclick="toggleCamera()">
+                    🔄 Restart Camera
+                </button>
+            </div>
+
+            <div class="card">
+                <div class="card-title">
+                    <span>📝</span>
+                    <span>Session Verification</span>
+                </div>
+
+                <div class="input-group">
+                    <label>Session ID (from phone)</label>
+                    <input type="text" id="sessionInput" placeholder="Enter session ID...">
+                </div>
+
+                <button class="action-btn primary" id="verifyBtn" onclick="captureAndVerify()" disabled>
+                    📸 Capture Face & Verify
+                </button>
+
+                <div class="status-box waiting" id="statusBox">
+                    <div class="status-icon">⏳</div>
+                    <div class="status-text">Waiting for session</div>
+                    <div class="status-detail">Enter session ID from phone or select from active sessions</div>
+                </div>
+            </div>
+        </div>
+
+        <div class="active-sessions">
+            <h2>📱 Active Phone Sessions</h2>
+            <div class="session-list" id="sessionList">
+                <div class="empty-state">No active sessions. Users must scan ID on phone first.</div>
+            </div>
+            <button class="action-btn secondary" onclick="refreshSessions()" style="margin-top: 10px;">
+                🔄 Refresh Sessions
+            </button>
+        </div>
+
+        <div class="instructions">
+            <h3>📝 How Dual Authentication Works:</h3>
+            <ol>
+                <li><strong>User scans ID on phone</strong> → Creates a session on backend</li>
+                <li><strong>Session appears here</strong> → Click session or enter ID manually</li>
+                <li><strong>User shows face to laptop camera</strong> → Face is captured and verified</li>
+                <li><strong>Backend compares ID + Face</strong> → Match = ACCESS GRANTED</li>
+            </ol>
+            <p style="margin-top: 15px; opacity: 0.8; font-size: 14px;">
+                <strong>Security:</strong> Sessions expire after 60 seconds. Each session can only be used once.
+            </p>
+        </div>
+    </div>
+
+    <script>
+        let video = document.getElementById('video');
+        let stream = null;
+        let selectedSession = null;
+        let refreshInterval = null;
+
+        const API_BASE = window.location.origin;
+
+        // Initialize camera on load
+        window.onload = async () => {
+            await initCamera();
+            refreshSessions();
+            // Auto-refresh sessions every 5 seconds
+            refreshInterval = setInterval(refreshSessions, 5000);
+        };
+
+        async function initCamera() {
+            const status = document.getElementById('cameraStatus');
+            const frame = document.getElementById('faceFrame');
+            
+            try {
+                status.textContent = 'Requesting camera access...';
+                
+                if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+                    throw new Error('Camera API not supported');
+                }
+
+                stream = await navigator.mediaDevices.getUserMedia({
+                    video: {
+                        width: { ideal: 640 },
+                        height: { ideal: 480 },
+                        facingMode: 'user'
+                    }
+                });
+
+                video.srcObject = stream;
+                
+                video.onloadedmetadata = () => {
+                    status.textContent = '✅ Camera active - ready for face scan';
+                    frame.classList.add('scanning');
+                };
+
+            } catch (error) {
+                console.error('Camera error:', error);
+                status.textContent = '❌ Camera error: ' + error.message;
+                frame.classList.remove('scanning');
+            }
+        }
+
+        function toggleCamera() {
+            if (stream) {
+                stream.getTracks().forEach(track => track.stop());
+            }
+            initCamera();
+        }
+
+        async function refreshSessions() {
+            try {
+                const response = await fetch(`${API_BASE}/dual-auth/active-sessions`);
+                const data = await response.json();
+
+                const list = document.getElementById('sessionList');
+                
+                if (data.count === 0) {
+                    list.innerHTML = '<div class="empty-state">No active sessions. Users must scan ID on phone first.</div>';
+                    return;
+                }
+
+                list.innerHTML = data.active_sessions.map(session => `
+                    <div class="session-item ${selectedSession === session.session_id ? 'selected' : ''}" 
+                         onclick="selectSession('${session.session_id}')"
+                         data-session="${session.session_id}">
+                        <div>
+                            <div class="user">${session.user}</div>
+                            <div class="time">ID: ${session.id_no} • ${session.elapsed_seconds}s ago</div>
+                        </div>
+                        <span style="font-size: 20px;">→</span>
+                    </div>
+                `).join('');
+
+            } catch (error) {
+                console.error('Failed to fetch sessions:', error);
+            }
+        }
+
+        function selectSession(sessionId) {
+            selectedSession = sessionId;
+            document.getElementById('sessionInput').value = sessionId;
+            document.getElementById('verifyBtn').disabled = false;
+            
+            // Update UI
+            document.querySelectorAll('.session-item').forEach(el => {
+                el.classList.toggle('selected', el.dataset.session === sessionId);
+            });
+
+            updateStatus('ready', 'Session selected', 'Click "Capture Face & Verify" when user is ready');
+        }
+
+        // Allow manual session ID entry
+        document.getElementById('sessionInput').addEventListener('input', (e) => {
+            const value = e.target.value.trim();
+            selectedSession = value;
+            document.getElementById('verifyBtn').disabled = !value;
+            
+            // Clear visual selection
+            document.querySelectorAll('.session-item').forEach(el => {
+                el.classList.remove('selected');
+            });
+            
+            if (value) {
+                updateStatus('ready', 'Ready to verify', 'Session ID entered');
+            } else {
+                updateStatus('waiting', 'Waiting for session', 'Enter session ID or select from list');
+            }
+        });
+
+        async function captureAndVerify() {
+            if (!selectedSession) {
+                alert('Please enter or select a session ID first');
+                return;
+            }
+
+            const btn = document.getElementById('verifyBtn');
+            btn.disabled = true;
+            btn.textContent = '📡 Verifying...';
+
+            const frame = document.getElementById('faceFrame');
+            frame.classList.add('detected');
+
+            try {
+                // Capture frame from video
+                const canvas = document.createElement('canvas');
+                canvas.width = video.videoWidth || 640;
+                canvas.height = video.videoHeight || 480;
+                const ctx = canvas.getContext('2d');
+                
+                // Flip horizontally to match mirror view
+                ctx.translate(canvas.width, 0);
+                ctx.scale(-1, 1);
+                ctx.drawImage(video, 0, 0);
+
+                // Convert to blob
+                const blob = await new Promise(resolve => {
+                    canvas.toBlob(resolve, 'image/jpeg', 0.9);
+                });
+
+                // Send to backend
+                const formData = new FormData();
+                formData.append('session_id', selectedSession);
+                formData.append('face_image', blob, 'face.jpg');
+                formData.append('device_info', 'Laptop Web Camera');
+
+                const response = await fetch(`${API_BASE}/dual-auth/scan-face`, {
+                    method: 'POST',
+                    body: formData
+                });
+
+                const data = await response.json();
+
+                if (data.success && data.access === 'GRANTED') {
+                    updateStatus('success', '✅ ACCESS GRANTED', 
+                        `${data.user.full_name} verified! ${data.attendance.action} at ${data.attendance.time}`);
+                    
+                    // Play success sound
+                    playBeep('success');
+                } else {
+                    updateStatus('error', '❌ ACCESS DENIED', 
+                        data.message || 'Face and ID do not match');
+                    playBeep('error');
+                }
+
+                // Clear selection after verification
+                selectedSession = null;
+                document.getElementById('sessionInput').value = '';
+                document.querySelectorAll('.session-item').forEach(el => {
+                    el.classList.remove('selected');
+                });
+
+            } catch (error) {
+                console.error('Verification error:', error);
+                updateStatus('error', 'Error', error.message);
+            } finally {
+                btn.disabled = false;
+                btn.textContent = '📸 Capture Face & Verify';
+                frame.classList.remove('detected');
+                
+                // Refresh sessions
+                setTimeout(refreshSessions, 1000);
+            }
+        }
+
+        function updateStatus(type, text, detail) {
+            const box = document.getElementById('statusBox');
+            box.className = 'status-box ' + type;
+            
+            const icons = {
+                waiting: '⏳',
+                ready: '👤',
+                success: '✅',
+                error: '❌'
+            };
+            
+            box.innerHTML = `
+                <div class="status-icon">${icons[type] || '⏳'}</div>
+                <div class="status-text">${text}</div>
+                <div class="status-detail">${detail}</div>
+            `;
+        }
+
+        function playBeep(type) {
+            try {
+                const AudioContext = window.AudioContext || window.webkitAudioContext;
+                if (!AudioContext) return;
+                
+                const ctx = new AudioContext();
+                const osc = ctx.createOscillator();
+                const gain = ctx.createGain();
+                
+                osc.connect(gain);
+                gain.connect(ctx.destination);
+                
+                if (type === 'success') {
+                    // Two-tone success beep
+                    osc.frequency.setValueAtTime(880, ctx.currentTime);
+                    osc.frequency.setValueAtTime(1100, ctx.currentTime + 0.1);
+                    gain.gain.setValueAtTime(0.3, ctx.currentTime);
+                    gain.gain.exponentialRampToValueAtTime(0.01, ctx.currentTime + 0.3);
+                    osc.start(ctx.currentTime);
+                    osc.stop(ctx.currentTime + 0.3);
+                } else {
+                    // Low error beep
+                    osc.frequency.setValueAtTime(200, ctx.currentTime);
+                    gain.gain.setValueAtTime(0.3, ctx.currentTime);
+                    gain.gain.exponentialRampToValueAtTime(0.01, ctx.currentTime + 0.5);
+                    osc.start(ctx.currentTime);
+                    osc.stop(ctx.currentTime + 0.5);
+                }
+            } catch (e) {
+                console.log('Audio not supported');
+            }
+        }
+
+        // Cleanup on page unload
+        window.onbeforeunload = () => {
+            if (stream) {
+                stream.getTracks().forEach(track => track.stop());
+            }
+            if (refreshInterval) {
+                clearInterval(refreshInterval);
+            }
+        };
+    </script>
+</body>
+</html>
