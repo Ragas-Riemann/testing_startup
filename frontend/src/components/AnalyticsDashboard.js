@@ -685,6 +685,17 @@ function AnalyticsDashboard({ stats, recognition, dateTime, onStatsUpdate, visit
         rfid_uid: rfidData.rfid_uid,
         scanned_id: rfidData.rfid_uid,
       });
+      
+      // Show unauthorized card immediately
+      addToResultQueue({
+        full_name: 'UNAUTHORIZED',
+        id_no: rfidData.rfid_uid || 'Unknown',
+        department: 'ID NOT REGISTERED',
+        status: 'UNAUTHORIZED_ID',
+        failure_reason: `RFID card ${rfidData.rfid_uid} is not registered`,
+        image_path: '/static/images/urioslogo.jpg',
+        log_time: new Date().toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})
+      });
 
       updateCameraStatus(
         `UNAUTHORIZED ID — card ${rfidData.rfid_uid} is not registered`,
@@ -788,25 +799,6 @@ function AnalyticsDashboard({ stats, recognition, dateTime, onStatsUpdate, visit
                       if (v) startContinuousFaceRecognition(v);
                     }
                   }, SCAN_RESTART_DELAY_MS);
-                } else {
-                  // SUCCESS - Face and ID verified
-                  const userData = verificationResult.user || rfidData.user || faceResult.user;
-                  const attendanceData = verificationResult.attendance || {};
-                  
-                  setTestResult({
-                    status: 'SUCCESS',
-                    user: userData,
-                    attendance: attendanceData,
-                    id_verified: true,
-                    rfid_confirmed: true,
-                    isRFIDMode: true
-                  });
-                  
-                  updateCameraStatus('SUCCESS - Match confirmed!', 'success');
-                  
-                  setTimeout(() => {
-                    fetchCurrentStats();
-                  }, 100);
                   
                   // Quick restart so the next user can scan immediately.
                   // The success card stays in the queue for the full display
@@ -884,6 +876,17 @@ function AnalyticsDashboard({ stats, recognition, dateTime, onStatsUpdate, visit
           scanned_id: rfidData.user.id_no,
           rfid_uid: rfidData.rfid_uid,
           isRFIDMode: true
+        });
+        
+        // Show mismatch card immediately
+        addToResultQueue({
+          full_name: rfidData.user?.full_name || 'MISMATCH',
+          id_no: rfidData.user?.id_no || 'Unknown',
+          department: rfidData.user?.department || 'FACE MISMATCH',
+          status: 'MISMATCH',
+          failure_reason: `Face mismatch - Scanned ID: ${rfidData.user?.id_no}`,
+          image_path: rfidData.user?.image_path || '/static/images/urioslogo.jpg',
+          log_time: new Date().toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})
         });
         
         updateCameraStatus('MISMATCH - Face and ID do not match!', 'error');

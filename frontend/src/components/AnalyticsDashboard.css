@@ -215,8 +215,9 @@
   border: 1px solid #cbd5e1;
   flex-grow: 1;
   position: relative;
-  overflow: hidden;
+  overflow: visible;
   box-sizing: border-box;
+  z-index: 10;
 }
 
 /* Queue layout: up to 3 cards side by side */
@@ -229,6 +230,8 @@
   width: 100%;
   padding: 10px 0;
   flex-wrap: wrap;
+  position: relative;
+  z-index: 20; /* Ensure cards appear above other elements */
 }
 
 .result-queue-item {
